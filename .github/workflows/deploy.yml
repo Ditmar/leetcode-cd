@@ -1,8 +1,8 @@
 name: Deploy to Railway
 
 # ── Triggers ──────────────────────────────────────────────────────────────────
-# Se dispara cuando se hace merge a main de un PR que modifica un archivo de ambiente.
-# También puede dispararse manualmente con elección de ambiente.
+# Triggered when a PR that modifies an environment file is merged to master.
+# It can also be triggered manually, choosing the app and the environment.
 on:
   push:
     branches: [master]
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       app:
-        description: "Nombre de la app (ej: my-app)"
+        description: "App name (e.g. api-leetcode)"
         required: true
         type: string
       environment:
@@ -24,7 +24,7 @@ on:
 
 # ── Permisos mínimos necesarios ───────────────────────────────────────────────
 permissions:
-  contents: write   # para commitear la actualización de deployedAt en el JSON
+  contents: read # el push del JSON usa el token de la GitHub App
   pull-requests: read
 
 jobs:
@@ -70,7 +70,7 @@ jobs:
             exit 0
           fi
 
-          # Push a main: detectar archivos JSON que cambiaron
+          # Push to master: detect which JSON files changed
           CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD -- 'apps/**/*.json' 2>/dev/null || \
                           git diff --name-only HEAD^ HEAD -- 'apps/**/*.json')
 
@@ -142,9 +142,18 @@ jobs:
       RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
 
     steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.CD_APP_ID }}
+          private-key: ${{ secrets.CD_APP_PRIVATE_KEY }}
+          permission-contents: write
+
       - uses: actions/checkout@v4
         with:
           ref: master
+          token: ${{ steps.app-token.outputs.token }}
           # fetch-depth: 0 (historial completo) es necesario para que el retry
           # con `git rebase origin/master` del step "Update metadata in config
           # file" funcione — con el default (depth=1) no hay historial suficiente.
@@ -200,7 +209,8 @@ jobs:
         run: |
           chmod +x scripts/validate-image.sh
           IMAGE=$(jq -r '.image' "$CONFIG_FILE")
-          RAILWAY_ENVIRONMENT="$DEPLOY_ENVIRONMENT" \
+          TARGET_ENV="$(jq -r '.environment' "$CONFIG_FILE")" \
+          RAILWAY_ENVIRONMENT="$(jq -r '.railwayEnvironment' "$CONFIG_FILE")" \
             ./scripts/validate-image.sh "$IMAGE"
         env:
           CONFIG_FILE: ${{ matrix.config_file }}
@@ -224,30 +234,8 @@ jobs:
           COMMIT_SUBJECT=$(printf 'chore(cd): update deploy metadata for %s/%s [skip ci]' "$APP_NAME" "$DEPLOY_ENVIRONMENT")
           git commit -m "$COMMIT_SUBJECT"
 
-          # Retry con rebase: el `concurrency` group ya serializa los jobs de este
-          # workflow, pero esto protege además contra pushes de otros workflows
-          # (promote.yml, rollback.yml) que puedan tocar master al mismo tiempo.
-          MAX_ATTEMPTS=5
-          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
-            if git push; then
-              echo "✅ Push exitoso (intento $attempt)"
-              exit 0
-            fi
-
-            if [[ "$attempt" -eq "$MAX_ATTEMPTS" ]]; then
-              echo "❌ Push falló después de $MAX_ATTEMPTS intentos"
-              exit 1
-            fi
-
-            echo "⚠️  Push rechazado (rama remota avanzó), reintentando con rebase..."
-            sleep $(( RANDOM % 5 + 1 ))  # jitter para evitar reintentos sincronizados
-            git fetch origin master
-            git rebase origin/master || {
-              git rebase --abort
-              echo "❌ Rebase falló (posible conflicto real en el JSON), abortando"
-              exit 1
-            }
-          done
+          chmod +x scripts/git-push-with-retry.sh
+          ./scripts/git-push-with-retry.sh master
         env:
           CONFIG_FILE: ${{ matrix.config_file }}
           APP_NAME: ${{ matrix.app }}
