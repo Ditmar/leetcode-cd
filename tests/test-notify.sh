@@ -280,14 +280,25 @@ import http.server, ssl, sys
 port_file, log_file, code_file, cert, key = sys.argv[1:6]
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    # Behave like a real webhook: HTTP/1.1, a Content-Length, and the connection closed after the answer.
+    # Without a Content-Length the client has to wait for the end of the TLS connection, and how that end
+    # looks (close_notify or not) depends on the machine, which made this test fail on GitHub's runners.
+    protocol_version = "HTTP/1.1"
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         with open(log_file, "ab") as f:
             f.write(self.path.encode() + b"\n" + self.headers.get("Content-Type", "").encode() + b"\n" + body + b"\n")
         code = int(open(code_file).read().strip() or 200)
+        answer = b"ok"
         self.send_response(code)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(answer)))
+        self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(b"ok")
+        self.wfile.write(answer)
+        self.wfile.flush()
+        self.close_connection = True
 
     def log_message(self, *args):
         pass
@@ -314,9 +325,9 @@ PY
       REAL_URL="https://127.0.0.1:$PORT/services/T000/B000/$SECRET_TOKEN"
       # The real curl, not the mock: PATH without the mock folder. The test certificate is trusted by CURL_CA_BUNDLE.
       real_curl_case() { # real_curl_case <name> <url> [VAR=value ...]
-        CASE="$WORK/$1"
+        local name="$1" url="$2"
+        CASE="$WORK/$name"
         mkdir -p "$CASE"
-        local url="$2"
         shift 2
         OUT=$(cd "$CASE" && env -i PATH="$PATH" HOME="$CASE" CURL_CA_BUNDLE="$TLS/cert.pem" \
           GITHUB_STEP_SUMMARY="$CASE/summary.md" "${COMMON[@]}" NOTIFY_WEBHOOK_URL="$url" \
@@ -324,6 +335,8 @@ PY
         RC=$?
         ALL_OUTPUT="$ALL_OUTPUT
 $OUT"
+        # Shows what the script reported, so a failure in another environment can be understood from the log.
+        printf 'INFO: %s: exit %s, %s\n' "$name" "$RC" "$(summary | grep '| Notification |')"
       }
 
       real_curl_case real_ok "$REAL_URL"
