@@ -2,6 +2,8 @@
 
 > **Core principle:** the desired state lives in this repo. A merge to `master` that changes `apps/<app>/ppd.json` or `apps/<app>/prod.json` **is** a deployment.
 
+> **Deploying or handling an incident?** Read the [runbook](docs/runbook.md): deploy, roll back, read logs, rotate secrets and who to call.
+
 ---
 
 ## Architecture
@@ -63,6 +65,9 @@ leetcode-cd/
 │   ├── deploy-railway.sh         ← Updates the image in Railway and triggers the deploy
 │   ├── validate-image.sh         ← Checks that the Docker image exists on Docker Hub
 │   └── promote.sh                ← Prepares a ppd → prod promotion locally
+│
+├── docs/
+│   └── runbook.md                ← Runbook for deploys and incidents
 │
 ├── .github/
 │   └── workflows/
