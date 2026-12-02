@@ -217,6 +217,7 @@ jobs:
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
 
       - name: Deploy to Railway
+        id: deploy
         run: |
           chmod +x scripts/deploy-railway.sh
           ./scripts/deploy-railway.sh "$CONFIG_FILE"
@@ -241,22 +242,30 @@ jobs:
           APP_NAME: ${{ matrix.app }}
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
 
+      # CD-010: the message goes to the channel of the SLACK_WEBHOOK secret (optional). notify.sh never fails
+      # the job, and `continue-on-error` is a second guard in case the step itself breaks.
       - name: Notify deployment success
         if: success()
+        continue-on-error: true
         run: |
           IMAGE=$(jq -r '.image' "$CONFIG_FILE")
           printf '✅ Deployed %s to %s successfully\n' "$IMAGE" "$DEPLOY_ENVIRONMENT"
-          # Aquí podrías agregar notificación a Slack/Teams:
-          # curl -X POST "$SLACK_WEBHOOK" -d '{"text": "..."}'
+          bash scripts/notify.sh deploy-success
         env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
           CONFIG_FILE: ${{ matrix.config_file }}
+          APP_NAME: ${{ matrix.app }}
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
 
       - name: Notify deployment failure
         if: failure()
+        continue-on-error: true
         run: |
           printf '❌ Deployment FAILED for %s in %s\n' "$APP_NAME" "$DEPLOY_ENVIRONMENT"
-          # Aquí agregar alerta a Slack/PagerDuty
+          bash scripts/notify.sh deploy-failure
         env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
+          CONFIG_FILE: ${{ matrix.config_file }}
           APP_NAME: ${{ matrix.app }}
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
+          AUTO_ROLLBACK: ${{ steps.deploy.outputs.auto_rollback }}

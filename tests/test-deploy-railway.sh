@@ -385,9 +385,11 @@ EOF
 : > "$c5/auth.log"
 : > "$c5/health.log"
 : > "$c5/summary.md"
+: > "$c5/output.txt"
 
 out=$(
   PATH="$c5/bin:$PATH" \
+  GITHUB_OUTPUT="$c5/output.txt" \
   MOCK_ARGS_LOG="$c5/args.log" \
   MOCK_AUTH_LOG="$c5/auth.log" \
   MOCK_HEALTH_LOG="$c5/health.log" \
@@ -422,6 +424,7 @@ assert_contains "$(cat "$c5/health.log")" "https://api.example.com/health" "Heal
 assert_contains "$summary_content" "dep-new-002" "Workflow summary shows new Railway deployment ID"
 assert_contains "$summary_content" "SUCCESS" "Workflow summary shows Railway status SUCCESS"
 assert_contains "$summary_content" "PASSED" "Workflow summary shows Health Check PASSED"
+assert_not_contains "$(cat "$c5/output.txt")" "auto_rollback" "A good deploy writes no auto_rollback output"
 
 if [[ "$(jq -r '.deployedBy' "$c5/cfg.json")" == "cd-bot-tester" && "$(jq -r '.commitSha' "$c5/cfg.json")" == "abcdef1" ]]; then
   pass "JSON metadata updated only after healthy deploy"
@@ -805,9 +808,11 @@ EOF
 : > "$c15/updates.log"
 : > "$c15/deploys.log"
 : > "$c15/summary.md"
+: > "$c15/output.txt"
 
 out=$(
   PATH="$c15/bin:$PATH" \
+  GITHUB_OUTPUT="$c15/output.txt" \
   MOCK_ARGS_LOG="$c15/args.log" \
   MOCK_AUTH_LOG="$c15/auth.log" \
   MOCK_HEALTH_LOG="$c15/health.log" \
@@ -844,6 +849,8 @@ assert_file_unchanged "$c15/cfg.json" "$c15/cfg.orig" "Prod CRASHED auto-rollbac
 summary_c15=$(cat "$c15/summary.md")
 assert_contains "$summary_c15" "Auto-Rollback" "Prod CRASHED summary includes Auto-Rollback row"
 assert_contains "$summary_c15" "TRIGGERED -> ditmar/api-leetcode:0.1.0" "Prod CRASHED summary shows rolled-back image"
+# CD-010: the notification step reads this output from the deploy step.
+assert_contains "$(cat "$c15/output.txt")" "auto_rollback=TRIGGERED -> ditmar/api-leetcode:0.1.0" "Prod CRASHED writes the auto-rollback result to GITHUB_OUTPUT"
 
 # =============================================================================
 # 16. Auto-rollback en prod cuando falla el health check tras SUCCESS
