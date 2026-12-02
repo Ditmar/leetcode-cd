@@ -120,11 +120,13 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
-printf '%s\n' "$*" >> "$MOCK_ARGS_LOG"
-
 url=""
 payload=""
 cfg_file=""
+body_file=""
+headers_file=""
+write_out=""
+is_head=false
 args=("$@")
 i=0
 while (( i < ${#args[@]} )); do
@@ -137,12 +139,67 @@ while (( i < ${#args[@]} )); do
       i=$((i + 1))
       cfg_file="${args[$i]}"
       ;;
+    -o|--output)
+      i=$((i + 1))
+      body_file="${args[$i]}"
+      ;;
+    -D|--dump-header)
+      i=$((i + 1))
+      headers_file="${args[$i]}"
+      ;;
+    -w|--write-out)
+      i=$((i + 1))
+      write_out="${args[$i]}"
+      ;;
+    --head|-I)
+      is_head=true
+      ;;
     http://*|https://*)
       url="${args[$i]}"
       ;;
   esac
   i=$((i + 1))
 done
+
+# Validación de imagen en Docker Hub (CD-005): no se registra en MOCK_ARGS_LOG/MOCK_AUTH_LOG de Railway.
+case "$url" in
+  https://auth.docker.io/token\?*)
+    status="${MOCK_TOKEN_STATUS:-200}"
+    if [[ -n "$headers_file" ]]; then
+      printf 'HTTP/1.1 %s OK\r\n' "$status" > "$headers_file"
+    fi
+    if [[ -n "$body_file" ]]; then
+      if [[ "$status" == "200" ]]; then
+        printf '{"token":"fake-registry-token"}\n' > "$body_file"
+      else
+        : > "$body_file"
+      fi
+    fi
+    if [[ "$write_out" == *'%{http_code}'* ]]; then
+      printf '%s' "$status"
+    fi
+    exit 0
+    ;;
+  https://registry-1.docker.io/v2/*/manifests/*)
+    [[ "$is_head" == "true" ]] || exit 96
+    status="${MOCK_MANIFEST_STATUS:-200}"
+    if [[ -n "$body_file" ]]; then
+      : > "$body_file"
+    fi
+    if [[ -n "$headers_file" ]]; then
+      printf 'HTTP/1.1 %s OK\r\n' "$status" > "$headers_file"
+      if [[ "$status" == "200" ]]; then
+        printf 'Docker-Content-Digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\r\n' >> "$headers_file"
+      fi
+    fi
+    if [[ "$write_out" == *'%{http_code}'* ]]; then
+      printf '%s' "$status"
+    fi
+    exit 0
+    ;;
+esac
+
+printf '%s\n' "$*" >> "$MOCK_ARGS_LOG"
 
 if [[ -n "$cfg_file" && -f "$cfg_file" ]]; then
   cat "$cfg_file" >> "$MOCK_AUTH_LOG"
