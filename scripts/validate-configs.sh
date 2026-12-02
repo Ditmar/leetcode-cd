@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly ALLOWED_KEYS='["app","environment","image","railwayProject","railwayProjectId","railwayEnvironment","railwayEnvironmentId","railwayService","railwayServiceId","deployedAt","deployedBy","commitSha","notes","imageDigest","healthUrl"]'
+readonly ALLOWED_KEYS='["app","environment","image","railwayProject","railwayProjectId","railwayEnvironment","railwayEnvironmentId","railwayService","railwayServiceId","deployedAt","deployedBy","commitSha","cdCommitSha","notes","imageDigest","healthUrl"]'
 readonly UUID_PATTERN='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
 readonly BASE_SHA="${1:-}"
 errors=0
@@ -136,6 +136,16 @@ validate_metadata() {
     ) catch false
   ' >/dev/null 2>&1; then
     error "$file" "field 'deployedAt' must be a valid ISO-8601 timestamp"
+  fi
+
+  if ! jq -e '.commitSha | type == "string" and test("^([0-9a-f]{7,40}|unknown)$")' "$file" >/dev/null; then
+    error "$file" "field 'commitSha' must be a 7-40 lowercase hex app commit SHA or 'unknown'"
+  fi
+
+  if jq -e 'has("cdCommitSha")' "$file" >/dev/null; then
+    if ! jq -e '.cdCommitSha | type == "string" and test("^([0-9a-f]{7,40}|unknown)$")' "$file" >/dev/null; then
+      error "$file" "field 'cdCommitSha' must be a 7-40 lowercase hex CD commit SHA or 'unknown'"
+    fi
   fi
 
   if jq -e 'has("imageDigest")' "$file" >/dev/null; then

@@ -74,10 +74,14 @@ log_step "Leyendo imagen de $FROM_ENV"
 SOURCE_IMAGE=$(jq -r '.image' "$FROM_FILE")
 SOURCE_DEPLOYED_AT=$(jq -r '.deployedAt' "$FROM_FILE")
 SOURCE_COMMIT=$(jq -r '.commitSha' "$FROM_FILE")
+SOURCE_DIGEST=$(jq -r '.imageDigest // empty' "$FROM_FILE")
 
 log_info "Imagen en $FROM_ENV: $SOURCE_IMAGE"
+if [[ -n "$SOURCE_DIGEST" ]]; then
+  log_info "Digest en $FROM_ENV: $SOURCE_DIGEST"
+fi
 log_info "Fue desplegada: $SOURCE_DEPLOYED_AT"
-log_info "Commit: $SOURCE_COMMIT"
+log_info "App Commit: $SOURCE_COMMIT"
 
 # ── Guardia: bloquear 'latest' en promociones hacia ppd/prod ─────────────────
 IMAGE_TAG="${SOURCE_IMAGE##*:}"
@@ -123,8 +127,9 @@ jq --arg img "$SOURCE_IMAGE" \
    --arg ts "$PROMOTED_AT" \
    --arg by "$PROMOTED_BY" \
    --arg sha "$SOURCE_COMMIT" \
+   --arg digest "$SOURCE_DIGEST" \
    --arg note "Promovido desde $FROM_ENV el $PROMOTED_AT" \
-   '.image = $img | .deployedAt = $ts | .deployedBy = $by | .commitSha = $sha | .notes = $note' \
+   '.image = $img | .deployedAt = $ts | .deployedBy = $by | .commitSha = $sha | .notes = $note | if $digest == "" then del(.imageDigest) else .imageDigest = $digest end' \
    "$TO_FILE" > "$TEMP_FILE"
 mv "$TEMP_FILE" "$TO_FILE"
 

@@ -120,11 +120,13 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
-printf '%s\n' "$*" >> "$MOCK_ARGS_LOG"
-
 url=""
 payload=""
 cfg_file=""
+body_file=""
+headers_file=""
+write_out=""
+is_head="false"
 args=("$@")
 i=0
 while (( i < ${#args[@]} )); do
@@ -137,12 +139,96 @@ while (( i < ${#args[@]} )); do
       i=$((i + 1))
       cfg_file="${args[$i]}"
       ;;
+    -o|--output)
+      i=$((i + 1))
+      body_file="${args[$i]}"
+      ;;
+    -D|--dump-header)
+      i=$((i + 1))
+      headers_file="${args[$i]}"
+      ;;
+    -w|--write-out)
+      i=$((i + 1))
+      write_out="${args[$i]}"
+      ;;
+    --head|-I)
+      is_head="true"
+      ;;
     http://*|https://*)
       url="${args[$i]}"
       ;;
   esac
   i=$((i + 1))
 done
+
+# Docker Hub Registry v2 (CD-005 / CD-013): no se registra en logs de Railway.
+case "$url" in
+  https://auth.docker.io/token\?*)
+    status="${MOCK_TOKEN_STATUS:-200}"
+    if [[ -n "$headers_file" ]]; then
+      printf 'HTTP/1.1 %s OK\r\n' "$status" > "$headers_file"
+    fi
+    if [[ -n "$body_file" ]]; then
+      if [[ "$status" == "200" ]]; then
+        printf '{"token":"fake-registry-token"}\n' > "$body_file"
+      else
+        : > "$body_file"
+      fi
+    fi
+    if [[ "$write_out" == *'%{http_code}'* ]]; then
+      printf '%s' "$status"
+    fi
+    exit 0
+    ;;
+  https://registry-1.docker.io/v2/*/manifests/*)
+    status="${MOCK_MANIFEST_STATUS:-200}"
+    digest="${MOCK_IMAGE_DIGEST:-sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+    if [[ -n "$headers_file" ]]; then
+      printf 'HTTP/1.1 %s OK\r\n' "$status" > "$headers_file"
+      if [[ "$status" == "200" ]]; then
+        printf 'Docker-Content-Digest: %s\r\n' "$digest" >> "$headers_file"
+      fi
+    fi
+    if [[ -n "$body_file" ]]; then
+      if [[ "$is_head" == "true" || "$status" != "200" ]]; then
+        : > "$body_file"
+      else
+        printf '{"config":{"digest":"sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"}}\n' > "$body_file"
+      fi
+    fi
+    if [[ "$write_out" == *'%{http_code}'* ]]; then
+      printf '%s' "$status"
+    fi
+    exit 0
+    ;;
+  https://registry-1.docker.io/v2/*/blobs/*)
+    status="${MOCK_BLOB_STATUS:-200}"
+    if [[ -n "$headers_file" ]]; then
+      printf 'HTTP/1.1 %s OK\r\n' "$status" > "$headers_file"
+    fi
+    if [[ -n "$body_file" ]]; then
+      if [[ "$status" == "200" ]]; then
+        if [[ "${MOCK_OCI_NO_LABELS:-false}" == "true" ]]; then
+          printf '{"config":{"Labels":null}}\n' > "$body_file"
+        else
+          jq -n \
+            --arg rev "${MOCK_OCI_REVISION:-9a8b7c6d5e4f3a2b}" \
+            --arg ver "${MOCK_OCI_VERSION:-0.2.0}" \
+            '{config:{Labels:{"org.opencontainers.image.revision":$rev,"org.opencontainers.image.version":$ver}}}' \
+            > "$body_file"
+        fi
+      else
+        : > "$body_file"
+      fi
+    fi
+    if [[ "$write_out" == *'%{http_code}'* ]]; then
+      printf '%s' "$status"
+    fi
+    exit 0
+    ;;
+esac
+
+printf '%s\n' "$*" >> "$MOCK_ARGS_LOG"
 
 if [[ -n "$cfg_file" && -f "$cfg_file" ]]; then
   cat "$cfg_file" >> "$MOCK_AUTH_LOG"
@@ -391,8 +477,11 @@ out=$(
   MOCK_ARGS_LOG="$c5/args.log" \
   MOCK_AUTH_LOG="$c5/auth.log" \
   MOCK_HEALTH_LOG="$c5/health.log" \
+  MOCK_UPDATES_LOG="$c5/updates.log" \
   MOCK_POLL_COUNTER="$c5/poll.count" \
   MOCK_DEPLOYMENTS_FILE="$c5/deployments.jsonl" \
+  MOCK_OCI_REVISION="1a2b3c4d5e6f7a8b" \
+  MOCK_OCI_VERSION="0.2.0" \
   RAILWAY_API_TOKEN="secret-railway-token-123" \
   SKIP_IMAGE_VALIDATION="true" \
   DEPLOY_TIMEOUT_SECONDS="30" \
@@ -423,8 +512,18 @@ assert_contains "$summary_content" "dep-new-002" "Workflow summary shows new Rai
 assert_contains "$summary_content" "SUCCESS" "Workflow summary shows Railway status SUCCESS"
 assert_contains "$summary_content" "PASSED" "Workflow summary shows Health Check PASSED"
 
-if [[ "$(jq -r '.deployedBy' "$c5/cfg.json")" == "cd-bot-tester" && "$(jq -r '.commitSha' "$c5/cfg.json")" == "abcdef1" ]]; then
-  pass "JSON metadata updated only after healthy deploy"
+expected_digest="sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+if [[ "$(tr -d '\r' < "$c5/updates.log")" == "ditmar/api-leetcode@${expected_digest}" ]]; then
+  pass "Happy path deploys to Railway by immutable digest"
+else
+  fail "Happy path should deploy by digest, got: $(cat "$c5/updates.log")"
+fi
+
+if [[ "$(jq -r '.deployedBy' "$c5/cfg.json" | tr -d '\r')" == "cd-bot-tester" \
+   && "$(jq -r '.commitSha' "$c5/cfg.json" | tr -d '\r')" == "1a2b3c4d5e6f7a8b" \
+   && "$(jq -r '.cdCommitSha' "$c5/cfg.json" | tr -d '\r')" == "abcdef1" \
+   && "$(jq -r '.imageDigest' "$c5/cfg.json" | tr -d '\r')" == "$expected_digest" ]]; then
+  pass "JSON metadata records app commitSha, cdCommitSha, and imageDigest after healthy deploy"
 else
   fail "JSON metadata was not updated correctly on happy path"
 fi
@@ -830,10 +929,10 @@ else
   fail "Prod CRASHED with auto-rollback must still fail the workflow"
 fi
 updates_c15=$(tr -d '\r' < "$c15/updates.log" | tr '\n' ',')
-if [[ "$updates_c15" == "ditmar/api-leetcode:0.2.0,ditmar/api-leetcode:0.1.0," ]]; then
+if [[ "$updates_c15" == "ditmar/api-leetcode@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef,ditmar/api-leetcode:0.1.0," ]]; then
   pass "Prod CRASHED auto-rollback restores previous image in Railway"
 else
-  fail "Expected updates 0.2.0 then 0.1.0, got: $updates_c15"
+  fail "Expected updates @digest then 0.1.0, got: $updates_c15"
 fi
 if [[ "$(wc -l < "$c15/deploys.log" | tr -d ' ')" == "2" ]]; then
   pass "Prod CRASHED auto-rollback triggers second Railway deploy"
@@ -888,10 +987,10 @@ else
   fail "Prod unhealthy /health must still fail the workflow"
 fi
 updates_c16=$(tr -d '\r' < "$c16/updates.log" | tr '\n' ',')
-if [[ "$updates_c16" == "ditmar/api-leetcode:0.2.0,ditmar/api-leetcode:0.1.0," ]]; then
+if [[ "$updates_c16" == "ditmar/api-leetcode@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef,ditmar/api-leetcode:0.1.0," ]]; then
   pass "Prod unhealthy /health auto-rollback restores previous image"
 else
-  fail "Expected updates 0.2.0 then 0.1.0, got: $updates_c16"
+  fail "Expected updates @digest then 0.1.0, got: $updates_c16"
 fi
 assert_file_unchanged "$c16/cfg.json" "$c16/cfg.orig" "Prod unhealthy /health auto-rollback leaves JSON untouched"
 assert_contains "$(cat "$c16/summary.md")" "TRIGGERED -> ditmar/api-leetcode:0.1.0" "Prod unhealthy /health summary records auto-rollback"
@@ -1073,6 +1172,127 @@ else
 fi
 assert_file_unchanged "$c20/cfg.json" "$c20/cfg.orig" "SKIPPED deployment leaves JSON metadata untouched"
 assert_contains "$(cat "$c20/summary.md")" "SKIPPED (SKIPPED)" "SKIPPED summary records auto-rollback skipped"
+
+# =============================================================================
+# 21. Imagen legacy sin labels OCI escribe commitSha="unknown" sin filtrar CD SHA (CD-013)
+# =============================================================================
+c21=$(run_case "legacy_no_oci_labels")
+write_sample_config "$c21/cfg.json" "https://api.example.com/health" "true" "prod"
+cat > "$c21/deployments.jsonl" <<'EOF'
+{"data":{"deployments":{"edges":[{"node":{"id":"dep-old-001","status":"SUCCESS","createdAt":"2026-11-01T00:00:00Z"}}]}}}
+{"data":{"deployments":{"edges":[{"node":{"id":"dep-new-021","status":"SUCCESS","createdAt":"2026-11-22T10:00:00Z"}}]}}}
+EOF
+: > "$c21/args.log"
+: > "$c21/auth.log"
+: > "$c21/health.log"
+: > "$c21/summary.md"
+
+out=$(
+  PATH="$c21/bin:$PATH" \
+  MOCK_ARGS_LOG="$c21/args.log" \
+  MOCK_AUTH_LOG="$c21/auth.log" \
+  MOCK_HEALTH_LOG="$c21/health.log" \
+  MOCK_POLL_COUNTER="$c21/poll.count" \
+  MOCK_DEPLOYMENTS_FILE="$c21/deployments.jsonl" \
+  MOCK_OCI_NO_LABELS="true" \
+  RAILWAY_API_TOKEN="secret-railway-token-123" \
+  SKIP_IMAGE_VALIDATION="true" \
+  DEPLOY_TIMEOUT_SECONDS="30" \
+  DEPLOY_POLL_INTERVAL="0" \
+  HEALTH_CHECK_RETRY_DELAY="0" \
+  GITHUB_ACTOR="cd-bot-tester" \
+  GITHUB_SHA="deadbeef99999999" \
+  GITHUB_STEP_SUMMARY="$c21/summary.md" \
+  bash "$SCRIPT" "$c21/cfg.json" 2>&1
+)
+rc=$?
+if [[ "$rc" -eq 0 \
+   && "$(jq -r '.commitSha' "$c21/cfg.json" | tr -d '\r')" == "unknown" \
+   && "$(jq -r '.cdCommitSha' "$c21/cfg.json" | tr -d '\r')" == "deadbee" \
+   && "$(jq -r '.imageDigest' "$c21/cfg.json" | tr -d '\r')" == "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ]]; then
+  pass "Legacy image without OCI labels writes commitSha='unknown' and preserves cdCommitSha + imageDigest"
+else
+  fail "Legacy image fallback failed (exit=$rc, cfg=$(cat "$c21/cfg.json"))"
+fi
+
+# =============================================================================
+# 22. Auto-rollback en prod omite rollback cuando PREVIOUS_IMAGE coincide por digest (CD-013)
+# =============================================================================
+c22=$(run_case "prod_same_digest_skip_rollback")
+write_sample_config "$c22/cfg.json" "https://api.example.com/health" "true" "prod"
+cat > "$c22/deployments.jsonl" <<'EOF'
+{"data":{"deployments":{"edges":[{"node":{"id":"dep-old-001","status":"SUCCESS","createdAt":"2026-11-01T00:00:00Z"}}]}}}
+{"data":{"deployments":{"edges":[{"node":{"id":"dep-crash-022","status":"CRASHED","createdAt":"2026-11-22T10:00:00Z"}}]}}}
+EOF
+: > "$c22/args.log"
+: > "$c22/auth.log"
+: > "$c22/health.log"
+: > "$c22/updates.log"
+: > "$c22/deploys.log"
+: > "$c22/summary.md"
+
+out=$(
+  PATH="$c22/bin:$PATH" \
+  MOCK_ARGS_LOG="$c22/args.log" \
+  MOCK_AUTH_LOG="$c22/auth.log" \
+  MOCK_HEALTH_LOG="$c22/health.log" \
+  MOCK_UPDATES_LOG="$c22/updates.log" \
+  MOCK_DEPLOYS_LOG="$c22/deploys.log" \
+  MOCK_POLL_COUNTER="$c22/poll.count" \
+  MOCK_DEPLOYMENTS_FILE="$c22/deployments.jsonl" \
+  MOCK_PREVIOUS_IMAGE="ditmar/api-leetcode@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+  RAILWAY_API_TOKEN="secret-railway-token-123" \
+  SKIP_IMAGE_VALIDATION="true" \
+  DEPLOY_TIMEOUT_SECONDS="30" \
+  DEPLOY_POLL_INTERVAL="0" \
+  GITHUB_STEP_SUMMARY="$c22/summary.md" \
+  bash "$SCRIPT" "$c22/cfg.json" 2>&1
+)
+rc=$?
+if [[ "$rc" -ne 0 && "$(wc -l < "$c22/updates.log" | tr -d ' ')" == "1" ]]; then
+  pass "Prod skips auto-rollback when previous Railway image matches deployed @digest"
+else
+  fail "Prod should skip auto-rollback when previous Railway image matches deployed @digest"
+fi
+assert_contains "$(cat "$c22/summary.md")" "SKIPPED (same image)" "Same-digest rollback skip is logged in summary"
+
+# =============================================================================
+# 23. Diferencia entre org.opencontainers.image.version y tag emite advertencia (CD-013)
+# =============================================================================
+c23=$(run_case "oci_version_mismatch_warn")
+write_sample_config "$c23/cfg.json" "https://api.example.com/health" "true" "prod"
+cat > "$c23/deployments.jsonl" <<'EOF'
+{"data":{"deployments":{"edges":[{"node":{"id":"dep-old-001","status":"SUCCESS","createdAt":"2026-11-01T00:00:00Z"}}]}}}
+{"data":{"deployments":{"edges":[{"node":{"id":"dep-new-023","status":"SUCCESS","createdAt":"2026-11-22T10:00:00Z"}}]}}}
+EOF
+: > "$c23/args.log"
+: > "$c23/auth.log"
+: > "$c23/health.log"
+: > "$c23/summary.md"
+
+out=$(
+  PATH="$c23/bin:$PATH" \
+  MOCK_ARGS_LOG="$c23/args.log" \
+  MOCK_AUTH_LOG="$c23/auth.log" \
+  MOCK_HEALTH_LOG="$c23/health.log" \
+  MOCK_POLL_COUNTER="$c23/poll.count" \
+  MOCK_DEPLOYMENTS_FILE="$c23/deployments.jsonl" \
+  MOCK_OCI_VERSION="0.9.9" \
+  RAILWAY_API_TOKEN="secret-railway-token-123" \
+  SKIP_IMAGE_VALIDATION="true" \
+  DEPLOY_TIMEOUT_SECONDS="30" \
+  DEPLOY_POLL_INTERVAL="0" \
+  HEALTH_CHECK_RETRY_DELAY="0" \
+  GITHUB_STEP_SUMMARY="$c23/summary.md" \
+  bash "$SCRIPT" "$c23/cfg.json" 2>&1
+)
+rc=$?
+if [[ "$rc" -eq 0 ]]; then
+  pass "OCI version mismatch logs warning without breaking deploy"
+else
+  fail "OCI version mismatch should not break deploy (exit=$rc)"
+fi
+assert_contains "$out" "org.opencontainers.image.version (0.9.9) difiere del tag" "OCI version mismatch warning is printed"
 
 # =============================================================================
 # Resumen
