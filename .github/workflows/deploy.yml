@@ -150,7 +150,8 @@ jobs:
           private-key: ${{ secrets.CD_APP_PRIVATE_KEY }}
           permission-contents: write
 
-      - uses: actions/checkout@v4
+      - id: checkout
+        uses: actions/checkout@v4
         with:
           ref: master
           token: ${{ steps.app-token.outputs.token }}
@@ -256,6 +257,18 @@ jobs:
           CONFIG_FILE: ${{ matrix.config_file }}
           APP_NAME: ${{ matrix.app }}
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
+
+      # If the job failed before the checkout (for example the GitHub App token), scripts/notify.sh is not
+      # in the workspace. This step gets it with the default token, so a failed deploy still sends a message.
+      - name: Check out scripts for the failure notification
+        if: failure() && steps.checkout.outcome != 'success'
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+            apps
+          fetch-depth: 2
 
       - name: Notify deployment failure
         if: failure()

@@ -60,7 +60,8 @@ jobs:
           private-key: ${{ secrets.CD_APP_PRIVATE_KEY }}
           permission-contents: write
 
-      - uses: actions/checkout@v4
+      - id: checkout
+        uses: actions/checkout@v4
         with:
           ref: master
           fetch-depth: 0
@@ -219,6 +220,7 @@ jobs:
           ROLLBACK_TARGET_IMAGE: ${{ steps.target.outputs.image }}
 
       - name: Deploy rollback via deploy script
+        id: deploy
         run: |
           chmod +x scripts/deploy-railway.sh
           ./scripts/deploy-railway.sh "$CURRENT_CONFIG_FILE"
@@ -285,6 +287,15 @@ jobs:
           NEW_IMAGE: ${{ steps.target.outputs.image }}
           REASON: ${{ inputs.reason }}
 
+      # If the job failed before the checkout (for example the GitHub App token), scripts/notify.sh is not
+      # in the workspace. This step gets it with the default token, so a failed rollback still sends a message.
+      - name: Check out scripts for the failure notification
+        if: failure() && steps.checkout.outcome != 'success'
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
       - name: Notify rollback failure
         if: failure()
         continue-on-error: true
@@ -295,3 +306,5 @@ jobs:
           OLD_IMAGE: ${{ steps.current.outputs.current_image }}
           NEW_IMAGE: ${{ steps.target.outputs.image }}
           REASON: ${{ inputs.reason }}
+          # Result of the automatic rollback that deploy-railway.sh may run in prod (empty if it did not run).
+          AUTO_ROLLBACK: ${{ steps.deploy.outputs.auto_rollback }}

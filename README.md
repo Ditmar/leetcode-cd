@@ -379,6 +379,8 @@ Every message has the previous and the new image (when they are known), who star
 ### How it behaves
 
 - **No secret, no message.** The log says `skipped (no webhook configured)` and the deploy goes on.
+- **A failure message is sent even if the job fails before the checkout** (for example, a missing or expired `CD_APP_PRIVATE_KEY`). In that case the failure step first gets `scripts/` with the default token (the deploy also gets `apps/`, to read the image), so `notify.sh` exists. The old image may be missing in that message.
+- **A failed rollback says if the automatic rollback ran.** The rollback workflow runs `deploy-railway.sh`, which can send prod back to the previous image, so the message has the `Auto-rollback:` line when that happened.
 - **A notification never fails a deploy or a rollback.** If the webhook is down, wrong or slow (10 seconds per try, up to 3 tries), the log says what happened and the job keeps its own result.
 - **The URL is a secret.** It is never printed, it does not appear in the process arguments and curl errors are hidden. Only `https://` URLs are accepted.
 - The rollback `reason` is free text. It is cleaned (one line, 300 characters) and escaped, so `<!channel>` does not ping anybody and the job summary table does not break.

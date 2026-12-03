@@ -386,11 +386,31 @@ assert_contains "$ROLLBACK_YML" "bash scripts/notify.sh rollback-success" "rollb
 assert_contains "$ROLLBACK_YML" "bash scripts/notify.sh rollback-failure" "rollback.yml sends the failure notification"
 assert_contains "$ROLLBACK_YML" 'NOTIFY_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}' "rollback.yml reads the webhook from the SLACK_WEBHOOK secret"
 assert_contains "$ROLLBACK_YML" 'REASON: ${{ inputs.reason }}' "rollback.yml passes the reason as an environment variable (never inside the script text)"
-if [[ "$(grep -c 'continue-on-error: true' "$ROOT/.github/workflows/deploy.yml")" == "2" && "$(grep -c 'continue-on-error: true' "$ROOT/.github/workflows/rollback.yml")" == "2" ]]; then
-  pass "The four notification steps can not fail the job (continue-on-error)"
+# Each workflow has three of these steps: the success message, the fallback checkout and the failure message.
+if [[ "$(grep -c 'continue-on-error: true' "$ROOT/.github/workflows/deploy.yml")" == "3" && "$(grep -c 'continue-on-error: true' "$ROOT/.github/workflows/rollback.yml")" == "3" ]]; then
+  pass "The notification steps and the fallback checkout can not fail the job (continue-on-error)"
 else
-  fail "Expected continue-on-error: true on the four notification steps"
+  fail "Expected continue-on-error: true on the three notification steps of each workflow"
 fi
+
+# A failure before the checkout (for example the GitHub App token) leaves no scripts/notify.sh in the workspace.
+# Both workflows need an id on the main checkout and a fallback checkout that runs only in that case,
+# placed before the failure message.
+for wf in deploy rollback; do
+  yml="$(cat "$ROOT/.github/workflows/$wf.yml")"
+  assert_contains "$yml" "- id: checkout" "$wf.yml gives the main checkout an id"
+  assert_contains "$yml" "if: failure() && steps.checkout.outcome != 'success'" "$wf.yml checks out the scripts only when the main checkout did not succeed"
+  assert_contains "$yml" "sparse-checkout:" "$wf.yml fallback checkout gets only what the message needs"
+  fallback_line=$(grep -n "Check out scripts for the failure notification" "$ROOT/.github/workflows/$wf.yml" | head -1 | cut -d: -f1)
+  notify_line=$(grep -n "bash scripts/notify.sh $wf-failure" "$ROOT/.github/workflows/$wf.yml" | head -1 | cut -d: -f1)
+  if [[ -n "$fallback_line" && -n "$notify_line" ]] && (( fallback_line < notify_line )); then
+    pass "$wf.yml runs the fallback checkout before the failure message"
+  else
+    fail "$wf.yml: the fallback checkout must come before the failure message"
+  fi
+done
+assert_contains "$ROLLBACK_YML" "id: deploy" "rollback.yml gives the deploy step the id the failure message reads"
+assert_contains "$ROLLBACK_YML" 'AUTO_ROLLBACK: ${{ steps.deploy.outputs.auto_rollback }}' "rollback.yml passes the auto-rollback result to the failure message"
 
 # =============================================================================
 # The secret must not appear anywhere in the output of any case
