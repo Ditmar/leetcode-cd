@@ -131,7 +131,7 @@ jobs:
              --arg sha "$SOURCE_COMMIT_SHA" \
              --arg from "$FROM_ENVIRONMENT" \
              --arg notes "$PROMOTION_NOTES" \
-             '.image = $img | .deployedAt = $ts | .deployedBy = $by | .commitSha = $sha | .notes = ("Promovido desde " + $from + " por " + $by + ". " + $notes)' \
+             '.image = $img | .deployedAt = $ts | .deployedBy = $by | .commitSha = $sha | .notes = ("Promovido desde " + $from + " por " + $by + ". " + $notes) | del(.imageDigest)' \
              "$TO_FILE" > "$TEMP"
           mv "$TEMP" "$TO_FILE"
 
