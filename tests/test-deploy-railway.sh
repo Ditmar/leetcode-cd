@@ -485,6 +485,12 @@ if [[ "$(jq -r '.deployedBy' "$c5/cfg.json")" == "cd-bot-tester" && "$(jq -r '.c
 else
   fail "JSON metadata was not updated correctly on happy path"
 fi
+digest_c5=$(jq -r '.imageDigest // empty' "$c5/cfg.json")
+if [[ "$digest_c5" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  pass "JSON metadata records valid imageDigest (sha256:<64 hex>) after healthy deploy"
+else
+  fail "JSON metadata missing valid imageDigest on happy path (got: '${digest_c5:-empty}')"
+fi
 
 # =============================================================================
 # 6. Imagen que crashea al iniciar (CRASHED) falla y NO modifica JSON ni llama health
