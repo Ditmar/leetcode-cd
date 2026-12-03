@@ -215,7 +215,22 @@ jobs:
         env:
           CONFIG_FILE: ${{ matrix.config_file }}
 
+      - name: Run smoke tests
+        run: |
+          bash scripts/run-smoke-tests-and-record.sh "$CONFIG_FILE" "$RUNNER_TEMP/smoke-result.json"
+        env:
+          CONFIG_FILE: ${{ matrix.config_file }}
+
+      - name: Publish smoke result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ matrix.app }}-${{ matrix.environment }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/smoke-result.json
+          if-no-files-found: warn
+
       - name: Update metadata in config file
+        if: success()
         run: |
           # deploy-railway.sh ya actualiza el JSON, ahora commiteamos el cambio
           git config user.name  "github-actions[bot]"
