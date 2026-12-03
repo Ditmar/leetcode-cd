@@ -91,14 +91,19 @@ jobs:
           IMAGE=$(jq -r '.image' "$FROM_FILE")
           TAG="${IMAGE##*:}"
           COMMIT_SHA=$(jq -r '.commitSha' "$FROM_FILE")
+          IMAGE_DIGEST=$(jq -r '.imageDigest // empty' "$FROM_FILE")
           DEPLOYED_AT=$(jq -r '.deployedAt' "$FROM_FILE")
 
-          echo "image=$IMAGE"           >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG"               >> "$GITHUB_OUTPUT"
-          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE"             >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG"                 >> "$GITHUB_OUTPUT"
+          echo "commit_sha=$COMMIT_SHA"   >> "$GITHUB_OUTPUT"
+          echo "image_digest=$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
           echo "deployed_at=$DEPLOYED_AT" >> "$GITHUB_OUTPUT"
 
           echo "📦 Imagen a promover: $IMAGE"
+          if [[ -n "$IMAGE_DIGEST" ]]; then
+            echo "🔐 Digest: $IMAGE_DIGEST"
+          fi
 
       - name: Guard against latest tag in prod/ppd
         run: |
@@ -129,9 +134,10 @@ jobs:
              --arg ts "$NOW" \
              --arg by "$GITHUB_ACTOR" \
              --arg sha "$SOURCE_COMMIT_SHA" \
+             --arg digest "$SOURCE_IMAGE_DIGEST" \
              --arg from "$FROM_ENVIRONMENT" \
              --arg notes "$PROMOTION_NOTES" \
-             '.image = $img | .deployedAt = $ts | .deployedBy = $by | .commitSha = $sha | .notes = ("Promovido desde " + $from + " por " + $by + ". " + $notes)' \
+             '.image = $img | .deployedAt = $ts | .deployedBy = $by | .commitSha = $sha | .notes = ("Promovido desde " + $from + " por " + $by + ". " + $notes) | if $digest == "" then del(.imageDigest) else .imageDigest = $digest end' \
              "$TO_FILE" > "$TEMP"
           mv "$TEMP" "$TO_FILE"
 
@@ -140,6 +146,7 @@ jobs:
         env:
           SOURCE_IMAGE: ${{ steps.source.outputs.image }}
           SOURCE_COMMIT_SHA: ${{ steps.source.outputs.commit_sha }}
+          SOURCE_IMAGE_DIGEST: ${{ steps.source.outputs.image_digest }}
 
       - name: Create promotion branch and PR
         run: |
@@ -160,13 +167,18 @@ jobs:
           git push origin "$BRANCH" --force
 
           # Crear PR usando GitHub CLI
+          DIGEST_LINE=""
+          if [[ -n "$SOURCE_IMAGE_DIGEST" ]]; then
+            DIGEST_LINE=$(printf '**Digest:** `%s`' "$SOURCE_IMAGE_DIGEST")
+            DIGEST_LINE="${DIGEST_LINE}"$'\n'
+          fi
           NOTES_LINE=""
           if [[ -n "$PROMOTION_NOTES" ]]; then
             NOTES_LINE=$(printf '**Notas:** %s' "$PROMOTION_NOTES")
           fi
-          PR_BODY=$(printf '## Promoción de ambiente\n\n**App:** `%s`\n**De:** `%s` → **A:** `%s`\n**Imagen:** `%s`\n**Commit:** `%s`\n**Promovido por:** @%s\n\n---\n\n### Checklist antes de aprobar\n- [ ] Smoke tests pasaron en `%s`\n- [ ] QA / stakeholder dio sign-off\n- [ ] Imagen validada en Docker Hub\n- [ ] Sin incidentes activos en `%s`\n\n> Merging este PR desplegará automáticamente la imagen en `%s`.\n\n%s' \
+          PR_BODY=$(printf '## Promoción de ambiente\n\n**App:** `%s`\n**De:** `%s` → **A:** `%s`\n**Imagen:** `%s`\n%s**App Commit:** `%s`\n**Promovido por:** @%s\n\n---\n\n### Checklist antes de aprobar\n- [ ] Smoke tests pasaron en `%s`\n- [ ] QA / stakeholder dio sign-off\n- [ ] Imagen validada en Docker Hub\n- [ ] Sin incidentes activos en `%s`\n\n> Merging este PR desplegará automáticamente la imagen en `%s`.\n\n%s' \
             "$APP" "$FROM" "$TO" "$IMAGE" \
-            "$COMMIT_SHA" "$GITHUB_ACTOR" \
+            "$DIGEST_LINE" "$COMMIT_SHA" "$GITHUB_ACTOR" \
             "$FROM" "$FROM" "$TO" "$NOTES_LINE")
           PR_TITLE=$(printf 'promote(%s): %s → %s — %s' "$APP" "$FROM" "$TO" "$IMAGE")
           gh pr create \
@@ -180,3 +192,4 @@ jobs:
           PROMOTION_BRANCH: ${{ steps.check-pr.outputs.branch }}
           SOURCE_IMAGE: ${{ steps.source.outputs.image }}
           SOURCE_COMMIT_SHA: ${{ steps.source.outputs.commit_sha }}
+          SOURCE_IMAGE_DIGEST: ${{ steps.source.outputs.image_digest }}

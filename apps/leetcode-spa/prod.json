@@ -2,6 +2,7 @@
   "app": "leetcode-spa",
   "environment": "prod",
   "image": "ditmar/leetcode-spa:0.12.0",
+  "imageDigest": "sha256:9aaaa6c1a64bc66a6d61c42524e5731c41cbc10eabd66897ac2133abedcf8052",
   "railwayProject": "leetcode",
   "railwayProjectId": "824cf489-b077-4bb9-ab4c-af7e72674f5f",
   "railwayEnvironment": "production",
@@ -11,6 +12,7 @@
   "healthUrl": "https://leetcode-spa-production.up.railway.app/health",
   "deployedAt": "2026-11-11T14:02:22Z",
   "deployedBy": "Ditmar",
-  "commitSha": "397057b",
-  "notes": "Stable release — approved by product team on 2026-05-20"
+  "commitSha": "f8d3058",
+  "cdCommitSha": "397057b",
+  "notes": "Stable release v0.12.0 — promoted from ppd on 2026-11-11"
 }

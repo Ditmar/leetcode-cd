@@ -206,11 +206,27 @@ run_in_case bash scripts/check-config-changes.sh "$BASE_SHA" || fail "allowed im
 pass "valid image and notes updates are permitted and image existence is checked"
 
 new_case
-edit_json apps/leetcode-spa/ppd.json '.deployedAt = "2026-10-01T00:00:00Z" | .deployedBy = "release-bot" | .commitSha = "short-existing-sha"'
+edit_json apps/leetcode-spa/ppd.json '.deployedAt = "2026-10-01T00:00:00Z" | .deployedBy = "release-bot" | .commitSha = "a1b2c3d" | .cdCommitSha = "1234567"'
 commit_config_changes
 run_in_case bash scripts/validate-configs.sh "$BASE_SHA" || fail "valid metadata update failed structural validation"
 run_in_case bash scripts/check-config-changes.sh "$BASE_SHA" || fail "allowed metadata changes were rejected"
-pass "valid metadata updates are permitted without requiring a full commit hash"
+pass "valid metadata updates including cdCommitSha are permitted"
+
+new_case
+edit_json apps/leetcode-spa/ppd.json '.commitSha = "unknown"'
+commit_config_changes
+run_in_case bash scripts/validate-configs.sh "$BASE_SHA" || fail "unknown fallback commitSha should be allowed"
+pass "unknown fallback commitSha is accepted"
+
+new_case
+edit_json apps/leetcode-spa/ppd.json '.commitSha = "pending"'
+commit_config_changes
+expect_failure "pending commitSha is rejected" run_in_case bash scripts/validate-configs.sh "$BASE_SHA"
+
+new_case
+edit_json apps/leetcode-spa/ppd.json '.cdCommitSha = "not-a-sha"'
+commit_config_changes
+expect_failure "invalid cdCommitSha is rejected" run_in_case bash scripts/validate-configs.sh "$BASE_SHA"
 
 for timestamp in \
   "2026-11-18T14:30:00Z" \

@@ -2,6 +2,7 @@
   "app": "leetcode-spa",
   "environment": "ppd",
   "image": "ditmar/leetcode-spa:0.12.0",
+  "imageDigest": "sha256:9aaaa6c1a64bc66a6d61c42524e5731c41cbc10eabd66897ac2133abedcf8052",
   "railwayProject": "leetcode",
   "railwayProjectId": "824cf489-b077-4bb9-ab4c-af7e72674f5f",
   "railwayEnvironment": "ppd",
@@ -11,6 +12,7 @@
   "healthUrl": "https://leetcode-spa-ppd.up.railway.app/health",
   "deployedAt": "2026-11-11T13:56:20Z",
   "deployedBy": "Ditmar",
-  "commitSha": "8f426a5",
-  "notes": "Pre-production smoke test — awaiting final approval for prod promotion"
+  "commitSha": "f8d3058",
+  "cdCommitSha": "8f426a5",
+  "notes": "Pre-production release v0.12.0"
 }
