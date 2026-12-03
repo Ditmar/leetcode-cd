@@ -142,6 +142,11 @@ write_step_summary() {
   local health_result="$3"
   local rollback_result="${4:-}"
 
+  # Step output for the notification step (CD-010). Single line, so it is safe in GITHUB_OUTPUT.
+  if [[ -n "$rollback_result" && -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf 'auto_rollback=%s\n' "$rollback_result" >> "$GITHUB_OUTPUT"
+  fi
+
   if [[ -z "${GITHUB_STEP_SUMMARY:-}" ]]; then
     return 0
   fi
