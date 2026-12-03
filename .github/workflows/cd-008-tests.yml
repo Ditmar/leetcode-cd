@@ -1,0 +1,26 @@
+name: CD-008 tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  cd-008:
+    name: CD-008 update-ppd-image shell tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check bash syntax
+        run: |
+          bash -n scripts/update-ppd-image.sh
+          bash -n tests/test-update-ppd-image.sh
+
+      - name: Run isolated CD-008 tests
+        run: bash tests/test-update-ppd-image.sh
