@@ -58,6 +58,13 @@ RUN_ID="${GITHUB_RUN_ID:-}"
 if [[ -n "$RUN_ID" && ! "$RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
   error "GITHUB_RUN_ID must be a positive integer when provided"
 fi
+RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}"
+if [[ -n "$RUN_ID" && ! "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+  error "GITHUB_RUN_ATTEMPT must be a positive integer when GITHUB_RUN_ID is provided"
+fi
+if [[ -z "$RUN_ID" && -n "$RUN_ATTEMPT" ]]; then
+  error "GITHUB_RUN_ATTEMPT cannot be provided without GITHUB_RUN_ID"
+fi
 
 TIMESTAMP="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" || error "Could not generate a UTC timestamp"
 [[ "$TIMESTAMP" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
@@ -74,7 +81,8 @@ if [[ -n "$RUN_ID" ]]; then
     --arg status "$STATUS" \
     --arg timestamp "$TIMESTAMP" \
     --arg runId "$RUN_ID" \
-    '{app:$app, environment:$environment, image:$image, status:$status, timestamp:$timestamp, runId:$runId}' \
+    --arg runAttempt "$RUN_ATTEMPT" \
+    '{app:$app, environment:$environment, image:$image, status:$status, timestamp:$timestamp, runId:$runId, runAttempt:$runAttempt}' \
     > "$TEMP_FILE"
 else
   jq -n \

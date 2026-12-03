@@ -39,7 +39,8 @@ jq -n \
 
 for status in PASSED FAILED BLOCKED; do
   result="$WORK/$status.json"
-  GITHUB_RUN_ID=123456 bash "$SCRIPT" "$WORK/config.json" "$status" "$result" >/dev/null
+  GITHUB_RUN_ID=123456 GITHUB_RUN_ATTEMPT=2 \
+    bash "$SCRIPT" "$WORK/config.json" "$status" "$result" >/dev/null
   jq -e --arg status "$status" '
     .app == "api-leetcode"
     and .environment == "prod"
@@ -47,6 +48,7 @@ for status in PASSED FAILED BLOCKED; do
     and .status == $status
     and (.timestamp | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
     and .runId == "123456"
+    and .runAttempt == "2"
     and (has("password") | not)
     and (has("token") | not)
   ' "$result" >/dev/null || fail "result fields were invalid for status $status"
@@ -54,9 +56,10 @@ for status in PASSED FAILED BLOCKED; do
   pass "valid $status result preserves exact image and excludes unrelated fields"
 done
 
-env -u GITHUB_RUN_ID bash "$SCRIPT" "$WORK/config.json" PASSED "$WORK/no-run-id.json" >/dev/null
-jq -e 'has("runId") | not' "$WORK/no-run-id.json" >/dev/null ||
-  fail "runId should be omitted when GITHUB_RUN_ID is absent"
+env -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT \
+  bash "$SCRIPT" "$WORK/config.json" PASSED "$WORK/no-run-id.json" >/dev/null
+jq -e '(["runId","runAttempt"] - keys | length) == 2' "$WORK/no-run-id.json" >/dev/null ||
+  fail "runId and runAttempt should be omitted when GITHUB_RUN_ID is absent"
 pass "missing GITHUB_RUN_ID is supported and omitted"
 
 expect_failure "invalid status is rejected" "Status must be PASSED, FAILED, or BLOCKED" \
@@ -83,7 +86,23 @@ expect_failure "invalid image is rejected" "The mutable 'latest' tag is not allo
   bash "$SCRIPT" "$WORK/invalid-image.json" PASSED "$WORK/invalid-image-result.json"
 
 expect_failure "invalid GITHUB_RUN_ID is rejected" "GITHUB_RUN_ID must be a positive integer" \
-  env GITHUB_RUN_ID=not-a-run-id bash "$SCRIPT" "$WORK/config.json" PASSED "$WORK/invalid-run-id.json"
+  env GITHUB_RUN_ID=not-a-run-id GITHUB_RUN_ATTEMPT=2 \
+  bash "$SCRIPT" "$WORK/config.json" PASSED "$WORK/invalid-run-id.json"
+
+expect_failure "missing GITHUB_RUN_ATTEMPT is rejected with a run ID" \
+  "GITHUB_RUN_ATTEMPT must be a positive integer" \
+  env -u GITHUB_RUN_ATTEMPT GITHUB_RUN_ID=123456 \
+  bash "$SCRIPT" "$WORK/config.json" PASSED "$WORK/missing-run-attempt.json"
+
+expect_failure "invalid GITHUB_RUN_ATTEMPT is rejected" \
+  "GITHUB_RUN_ATTEMPT must be a positive integer" \
+  env GITHUB_RUN_ID=123456 GITHUB_RUN_ATTEMPT=0 \
+  bash "$SCRIPT" "$WORK/config.json" PASSED "$WORK/invalid-run-attempt.json"
+
+expect_failure "GITHUB_RUN_ATTEMPT without GITHUB_RUN_ID is rejected" \
+  "GITHUB_RUN_ATTEMPT cannot be provided without GITHUB_RUN_ID" \
+  env -u GITHUB_RUN_ID GITHUB_RUN_ATTEMPT=2 \
+  bash "$SCRIPT" "$WORK/config.json" PASSED "$WORK/orphan-run-attempt.json"
 
 expect_failure "config cannot be used as output" "Output path must not overwrite the configuration" \
   bash "$SCRIPT" "$WORK/config.json" PASSED "$WORK/config.json"
