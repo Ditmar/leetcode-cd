@@ -124,7 +124,7 @@ jq --arg img "$SOURCE_IMAGE" \
    --arg by "$PROMOTED_BY" \
    --arg sha "$SOURCE_COMMIT" \
    --arg note "Promovido desde $FROM_ENV el $PROMOTED_AT" \
-   '.image = $img | .deployedAt = $ts | .deployedBy = $by | .commitSha = $sha | .notes = $note' \
+   '.image = $img | .deployedAt = $ts | .deployedBy = $by | .commitSha = $sha | .notes = $note | del(.imageDigest)' \
    "$TO_FILE" > "$TEMP_FILE"
 mv "$TEMP_FILE" "$TO_FILE"
 
