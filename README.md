@@ -290,7 +290,7 @@ gh pr create --base master
 The workflow validates the target image, updates the JSON, requests the deploy to Railway and **commits straight to `master`** (no PR). As with any deploy, [verify it in Railway](#how-do-i-verify-a-deployment).
 
 - `manual-tag` keeps the current image name and swaps only the tag.
-- `git-history` takes the second most recent commit that touched the file. Deploy metadata commits also touch it, so it may pick the image that is already running. Read the "Rollback plan" step before relying on it.
+- `git-history` looks in the history of the file for the newest image that is different from the one running now, in the same Docker repository. It skips an image that an earlier rollback already went away from (`scripts/find-previous-image.sh`). It can still pick a version that was never healthy, so read the "Show rollback plan" step before relying on it.
 
 The rollback commit is pushed with `scripts/git-push-with-retry.sh`. The push uses the GitHub App token (see the CD-011 decision below) and the commit message ends with `[skip ci]`, so it does not trigger `deploy.yml` again. If the push fails, Railway already runs the rollback image but `master` still shows the old one: fix the JSON with a PR (manual option below).
 

@@ -128,11 +128,13 @@ Use this when a deployed version is wrong and you want the previous one back. It
 ```bash
 git pull origin master
 for s in $(git log --format=%h -n 10 -- apps/api-leetcode/prod.json); do
-  echo "$s $(git show $s:apps/api-leetcode/prod.json | jq -r '.image')"
+  echo "$s $(git show "${s}:apps/api-leetcode/prod.json" | jq -r '.image')"
 done
 ```
 
-Pick the last image that worked. Use the **image tag**, not "the previous commit": commits that only update deploy metadata also touch the file.
+The braces in `"${s}:..."` matter: in zsh (the default shell on macOS), `$s:apps/...` is read as a modifier of `$s` and every line fails.
+
+Pick the last image that worked. Use the **image**, not "the previous commit": commits that only update deploy metadata also touch the file. The tag is the part after the `:` (for `ditmar/api-leetcode:0.1.0` it is `0.1.0`).
 
 ### Step 2: run the rollback
 
@@ -156,7 +158,7 @@ gh workflow run rollback.yml \
 gh run watch
 ```
 
-Approve the environment if GitHub asks. Prefer `manual-tag`. The `git-history` strategy can pick the image that is already running, so read its "Rollback plan" step before you trust it.
+Approve the environment if GitHub asks. Prefer `manual-tag`, because you choose the exact tag. The `git-history` strategy looks in the history of the file and picks the newest image that is **different** from the one running now, in the same Docker repository. It skips an image that an earlier rollback already went away from (`scripts/find-previous-image.sh`). It can still pick a version that was never healthy, so read the **Show rollback plan** step before you trust it.
 
 The workflow checks that the image exists, updates the JSON, asks Railway to deploy and **commits straight to `master`** with `[skip ci]`.
 
@@ -166,15 +168,19 @@ Run the [verification steps](#verify-a-deployment). Then write an incident note 
 
 ### If the workflow does not work
 
-Roll back through a PR. This is slower, but it only needs git:
+Roll back through a PR. This is slower, but it only needs git and `jq`. Change **only** the `image` field, with the image from step 1:
 
 ```bash
 git checkout -b rollback/api-leetcode-prod-to-0.1.0
-git checkout <sha-from-step-1> -- apps/api-leetcode/prod.json
+f=apps/api-leetcode/prod.json
+jq --arg img ditmar/api-leetcode:0.1.0 '.image = $img' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+git diff --stat   # only one line should change
 git commit -am "rollback(api-leetcode/prod): → 0.1.0 — reason"
 git push -u origin HEAD
 gh pr create --base master
 ```
+
+Do not restore the whole old file with `git checkout <sha> -- <file>`. Old versions of the file can miss fields that were added later (for example `healthUrl`). Then the PR check `check-config-changes.sh` fails, because only `image`, `imageDigest`, `notes`, `deployedAt`, `deployedBy` and `commitSha` may change, and `deploy-railway.sh` stops.
 
 Get it approved and merged. The merge deploys the old image.
 
@@ -268,8 +274,8 @@ This repo does not say where the database runs. The API reads it from the variab
 
 Three checks stand between a change and `prod`:
 
-1. **A reviewed PR.** `master` needs a Pull Request with at least one approval ([CONTRIBUTING.md](../CONTRIBUTING.md)). Nobody approves their own PR.
-2. **The environment approval.** The jobs run in the GitHub Environments `ppd` and `prod`. If an environment has required reviewers, one of them must approve each run, including rollbacks. The list is in Settings → Environments → `prod`. This repo does not store that list, so check it there and ask the maintainer if you cannot open that page.
+1. **A reviewed PR.** [CONTRIBUTING.md](../CONTRIBUTING.md) says a change to `master` needs a Pull Request with at least one approval, and that `master` must be protected with a ruleset. Treat this as a team rule: nobody merges their own PR without an approval. The ruleset lives in the GitHub settings, not in a file of this repo, so this runbook cannot tell if it is on. **TODO (team):** ask the maintainer to confirm the current rules for `master` (Settings → Rules) and write here what is really enforced.
+2. **The environment approval.** The jobs run in the GitHub Environments `ppd` and `prod`. If an environment has required reviewers, one of them must approve each run, including rollbacks. The list is in Settings → Environments → `prod`. This repo does not store that list. **TODO (team):** write who the required reviewers are for `ppd` and `prod`, or that there are none.
 3. **Your own check** after the deploy ([Verify a deployment](#verify-a-deployment)).
 
 In an emergency, a rollback also runs inside the environment. If the environment has required reviewers, one of them must approve it, so make sure a reviewer is reachable before you start.
