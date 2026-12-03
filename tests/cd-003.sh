@@ -21,47 +21,85 @@ chmod +x "$SANDBOX"/scripts/*.sh
 
 export CALL_LOG="$TEST_ROOT/calls.log"
 export DEPLOY_POLL_COUNT_FILE="$TEST_ROOT/deploy-poll.count"
-cat > "$TEST_ROOT/bin/docker" <<'MOCK'
-#!/usr/bin/env bash
-set -euo pipefail
-printf 'docker %s TARGET_ENV=%s RAILWAY_ENVIRONMENT=%s\n' \
-  "$*" "${TARGET_ENV:-}" "${RAILWAY_ENVIRONMENT:-}" >> "$CALL_LOG"
-[[ "$*" == "info" || "$*" == manifest\ inspect\ * ]]
-MOCK
 cat > "$TEST_ROOT/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'curl %s\n' "$*" >> "$CALL_LOG"
-# Nunca se ejecuta curl real. Solo se simulan Railway GraphQL y /health.
-if [[ "$*" == *https://backboard.railway.app/graphql/v2* ]]; then
-  if [[ "$*" == *"deployments("* ]]; then
-    count=0
-    if [[ -f "$DEPLOY_POLL_COUNT_FILE" ]]; then
-      count=$(cat "$DEPLOY_POLL_COUNT_FILE")
+all_args="$*"
+printf 'curl %s TARGET_ENV=%s RAILWAY_ENVIRONMENT=%s\n' \
+  "$all_args" "${TARGET_ENV:-}" "${RAILWAY_ENVIRONMENT:-}" >> "$CALL_LOG"
+
+body_file=""
+headers_file=""
+is_head=false
+url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o|--output) body_file="$2"; shift 2 ;;
+    -D|--dump-header) headers_file="$2"; shift 2 ;;
+    --config|-K|--connect-timeout|--max-time|-w|--write-out|-X|-H|--data-raw|--retry|--retry-delay) shift 2 ;;
+    --head|-I) is_head=true; shift ;;
+    -s|-sS|--fail|--fail-with-body|--retry-connrefused) shift ;;
+    http://*|https://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+
+# Nunca se ejecuta curl real. Solo se simulan Docker Hub (token/manifiesto), Railway GraphQL y /health.
+case "$url" in
+  https://auth.docker.io/token\?*)
+    status="${MOCK_TOKEN_STATUS:-200}"
+    [[ -n "$headers_file" ]] && printf 'HTTP/1.1 %s OK\r\n' "$status" > "$headers_file"
+    if [[ -n "$body_file" ]]; then
+      if [[ "$status" == "200" ]]; then
+        printf '%s\n' '{"token":"cd-003-fake-registry-token"}' > "$body_file"
+      else
+        : > "$body_file"
+      fi
     fi
-    count=$((count + 1))
-    printf '%s\n' "$count" > "$DEPLOY_POLL_COUNT_FILE"
-    if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"data":{"deployments":{"edges":[]}}}'
-    else
-      printf '%s\n' '{"data":{"deployments":{"edges":[{"node":{"id":"cd-003-dep-1","status":"SUCCESS"}}]}}}'
+    printf '%s' "$status"
+    ;;
+  https://registry-1.docker.io/v2/*/manifests/*)
+    [[ "$is_head" == "true" ]] || exit 96
+    status="${MOCK_MANIFEST_STATUS:-200}"
+    [[ -n "$body_file" ]] && : > "$body_file"
+    if [[ -n "$headers_file" ]]; then
+      printf 'HTTP/1.1 %s OK\r\n' "$status" > "$headers_file"
+      if [[ "$status" == "200" ]]; then
+        printf 'Docker-Content-Digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\r\n' >> "$headers_file"
+      fi
     fi
-    exit 0
-  fi
-  if [[ "$*" == *"serviceInstance("* ]]; then
-    printf '%s\n' '{"data":{"serviceInstance":{"source":{"image":"ditmar/api-leetcode:0.1.0"}}}}'
-    exit 0
-  fi
-  printf '%s\n' '{"data":{"serviceInstanceUpdate":true,"serviceInstanceDeploy":true}}'
-  exit 0
-fi
-if [[ "$*" == *https://*.up.railway.app/health* ]]; then
-  printf '%s\n' '{"status":"ok"}'
-  exit 0
-fi
-exit 97
+    printf '%s' "$status"
+    ;;
+  https://backboard.railway.app/graphql/v2)
+    if [[ "$all_args" == *"deployments("* ]]; then
+      count=0
+      if [[ -f "$DEPLOY_POLL_COUNT_FILE" ]]; then
+        count=$(cat "$DEPLOY_POLL_COUNT_FILE")
+      fi
+      count=$((count + 1))
+      printf '%s\n' "$count" > "$DEPLOY_POLL_COUNT_FILE"
+      if [[ "$count" -eq 1 ]]; then
+        printf '%s\n' '{"data":{"deployments":{"edges":[]}}}'
+      else
+        printf '%s\n' '{"data":{"deployments":{"edges":[{"node":{"id":"cd-003-dep-1","status":"SUCCESS"}}]}}}'
+      fi
+      exit 0
+    fi
+    if [[ "$all_args" == *"serviceInstance("* ]]; then
+      printf '%s\n' '{"data":{"serviceInstance":{"source":{"image":"ditmar/api-leetcode:0.1.0"}}}}'
+      exit 0
+    fi
+    printf '%s\n' '{"data":{"serviceInstanceUpdate":true,"serviceInstanceDeploy":true}}'
+    ;;
+  https://*.up.railway.app/health*)
+    printf '%s\n' '{"status":"ok"}'
+    ;;
+  *)
+    exit 97
+    ;;
+esac
 MOCK
-chmod +x "$TEST_ROOT/bin/docker" "$TEST_ROOT/bin/curl"
+chmod +x "$TEST_ROOT/bin/curl"
 export PATH="$TEST_ROOT/bin:$PATH"
 unset DOCKERHUB_TOKEN DOCKERHUB_USERNAME TARGET_ENV
 export RAILWAY_API_TOKEN="cd-003-fake-token"
@@ -99,10 +137,19 @@ environment_rejected_before_network() {
     ( "$OUTPUT" == *"Entorno inválido"* || "$OUTPUT" == *"Entornos incompatibles"* ) ]]
 }
 
-validated_with_docker() {
-  [[ "$STATUS" -eq 0 ]] &&
-    grep -q '^docker manifest inspect ' "$CALL_LOG" &&
-    ! grep -q '^curl ' "$CALL_LOG"
+validated_with_curl() {
+  local expected_tag="${1:-}"
+  local line1 line2
+  [[ "$STATUS" -eq 0 && "$(wc -l < "$CALL_LOG")" -eq 2 ]] || return 1
+  line1="$(sed -n '1p' "$CALL_LOG")"
+  line2="$(sed -n '2p' "$CALL_LOG")"
+  [[ "$line1" == *"https://auth.docker.io/token?"* ]] || return 1
+  if [[ -n "$expected_tag" ]]; then
+    [[ "$line2" == *" --head https://registry-1.docker.io/v2/"*"/manifests/${expected_tag} "* ]] || return 1
+  else
+    [[ "$line2" == *" --head https://registry-1.docker.io/v2/"*"/manifests/"* ]] || return 1
+  fi
+  ! grep -q 'https://backboard.railway.app/graphql/v2' "$CALL_LOG"
 }
 
 write_config() {
@@ -123,11 +170,11 @@ for railway in prod production ppd; do
   check "sin TARGET_ENV, $railway rechaza etiqueta ausente" rejected_before_network
   capture env -u TARGET_ENV RAILWAY_ENVIRONMENT="$railway" \
     ./scripts/validate-image.sh ditmar/api-leetcode:1.2.3
-  check "sin TARGET_ENV, $railway acepta versión estable" validated_with_docker
+  check "sin TARGET_ENV, $railway acepta versión estable" validated_with_curl 1.2.3
   capture env -u TARGET_ENV RAILWAY_ENVIRONMENT="$railway" \
     ./scripts/validate-image.sh ditmar/api-leetcode:1.2.3-rc.1
   if [[ "$railway" == ppd ]]; then
-    check "sin TARGET_ENV, ppd acepta RC" validated_with_docker
+    check "sin TARGET_ENV, ppd acepta RC" validated_with_curl 1.2.3-rc.1
   else
     check "sin TARGET_ENV, $railway rechaza RC" rejected_before_network
   fi
@@ -136,7 +183,7 @@ done
 for target in prod ppd; do
   capture env -u RAILWAY_ENVIRONMENT TARGET_ENV="$target" \
     ./scripts/validate-image.sh ditmar/api-leetcode:1.2.3
-  check "$target explícito funciona sin nombre de Railway" validated_with_docker
+  check "$target explícito funciona sin nombre de Railway" validated_with_curl 1.2.3
   capture env -u RAILWAY_ENVIRONMENT TARGET_ENV="$target" \
     ./scripts/validate-image.sh ditmar/api-leetcode:latest
   check "$target explícito bloquea latest sin nombre de Railway" rejected_before_network
@@ -181,7 +228,7 @@ for target in prod ppd dev qa; do
     capture env TARGET_ENV="$target" RAILWAY_ENVIRONMENT="$railway" \
       ./scripts/validate-image.sh ditmar/api-leetcode:1.2.3
     if [[ "$target" == "$normalized" ]]; then
-      check "contextos coherentes $target/$railway aceptan estable" validated_with_docker
+      check "contextos coherentes $target/$railway aceptan estable" validated_with_curl 1.2.3
     else
       check "contextos contradictorios $target/$railway rechazan estable" environment_rejected_before_network
       capture env TARGET_ENV="$target" RAILWAY_ENVIRONMENT="$railway" \
@@ -194,7 +241,7 @@ for target in dev qa; do
   for image in ditmar/api-leetcode:latest ditmar/api-leetcode; do
     capture env TARGET_ENV="$target" RAILWAY_ENVIRONMENT="$target" \
       ./scripts/validate-image.sh "$image"
-    check "$target explícito conserva etiquetas de desarrollo: $image" validated_with_docker
+    check "$target explícito conserva etiquetas de desarrollo: $image" validated_with_curl latest
   done
 done
 
@@ -229,7 +276,7 @@ for target in prod ppd; do
   export RAILWAY_ENVIRONMENT="$target"
   for tag in 0.0.0 1.2.3 10.20.300; do
     capture env TARGET_ENV="$target" ./scripts/validate-image.sh "ditmar/api-leetcode:$tag"
-    check "$target acepta $tag" validated_with_docker
+    check "$target acepta $tag" validated_with_curl "$tag"
   done
   for tag in "${INVALID_TAGS[@]}"; do
     capture env TARGET_ENV="$target" ./scripts/validate-image.sh "ditmar/api-leetcode:$tag"
@@ -244,12 +291,12 @@ for target in prod ppd; do
   check "$target sin argumento no consulta red" test ! -s "$CALL_LOG"
 
   capture env TARGET_ENV="$target" ./scripts/validate-image.sh 'localhost:5000/team/app:1.2.3'
-  check "$target conserva registry con puerto y tag explícito" validated_with_docker
+  check "$target conserva registry con puerto y tag explícito" validated_with_curl 1.2.3
 done
 
 for tag in 1.2.3-rc.0 1.2.3-rc.1 10.20.30-rc.123; do
   capture env TARGET_ENV=ppd RAILWAY_ENVIRONMENT=ppd ./scripts/validate-image.sh "ditmar/api-leetcode:$tag"
-  check "ppd acepta $tag" validated_with_docker
+  check "ppd acepta $tag" validated_with_curl "$tag"
   capture env TARGET_ENV=prod RAILWAY_ENVIRONMENT=production ./scripts/validate-image.sh "ditmar/api-leetcode:$tag"
   check "prod rechaza $tag" rejected_before_network
 done
@@ -261,7 +308,7 @@ check "el validador conserva RAILWAY_ENVIRONMENT" \
 for target in dev qa; do
   capture env TARGET_ENV="$target" RAILWAY_ENVIRONMENT="$target" \
     ./scripts/validate-image.sh ditmar/api-leetcode:1.2.3-beta.1
-  check "$target conserva su comportamiento" validated_with_docker
+  check "$target conserva su comportamiento" validated_with_curl 1.2.3-beta.1
 done
 
 # Integración: el comando directo toma environment del JSON, incluso si se
@@ -293,7 +340,7 @@ check "prod no acepta rc aunque TARGET_ENV heredado sea ppd" rejected_before_net
 for target in prod ppd; do
   write_config "$target" ditmar/api-leetcode:1.2.3
   capture env DRY_RUN=true ./scripts/deploy-railway.sh "apps/api-leetcode/$target.json"
-  check "deploy $target valida antes de terminar DRY_RUN" validated_with_docker
+  check "deploy $target valida antes de terminar DRY_RUN" validated_with_curl 1.2.3
 done
 
 both_railway_mutations_called() {
@@ -302,15 +349,26 @@ both_railway_mutations_called() {
     grep -q 'serviceInstanceDeploy' "$CALL_LOG"
 }
 simulated_deploy_succeeded() {
-  [[ "$STATUS" -eq 0 ]] && both_railway_mutations_called &&
-    [[ "$(head -n 1 "$CALL_LOG")" == docker\ info* ]] &&
-    [[ "$(sed -n '2p' "$CALL_LOG")" == docker\ manifest\ inspect* ]]
+  local expected_tag="${1:-}"
+  local calls call1 call2 call3
+  calls="$(grep '^curl ' "$CALL_LOG")" || return 1
+  [[ "$STATUS" -eq 0 ]] && both_railway_mutations_called || return 1
+  call1="$(printf '%s\n' "$calls" | sed -n '1p')"
+  call2="$(printf '%s\n' "$calls" | sed -n '2p')"
+  call3="$(printf '%s\n' "$calls" | sed -n '3p')"
+  [[ "$call1" == *"https://auth.docker.io/token?"* ]] || return 1
+  if [[ -n "$expected_tag" ]]; then
+    [[ "$call2" == *" --head https://registry-1.docker.io/v2/"*"/manifests/${expected_tag} "* ]] || return 1
+  else
+    [[ "$call2" == *" --head https://registry-1.docker.io/v2/"*"/manifests/"* ]] || return 1
+  fi
+  [[ "$call3" == *"https://backboard.railway.app/graphql/v2"* ]]
 }
 for entry in prod:1.2.3 ppd:1.2.3 ppd:1.2.3-rc.1; do
   target="${entry%%:*}"
   write_config "$target" "ditmar/api-leetcode:${entry#*:}"
   capture env SKIP_IMAGE_VALIDATION=true ./scripts/deploy-railway.sh "apps/api-leetcode/$target.json"
-  check "deploy simulado $entry valida antes de ambas mutaciones" simulated_deploy_succeeded
+  check "deploy simulado $entry valida antes de ambas mutaciones" simulated_deploy_succeeded "${entry#*:}"
   check "deploy $entry conserva railwayEnvironment del JSON" \
     test "$(jq -r '.railwayEnvironment' "apps/api-leetcode/$target.json")" \
     = "$(jq -r '.railwayEnvironment' "$REPO_ROOT/apps/api-leetcode/$target.json")"
@@ -333,7 +391,7 @@ for app in api-leetcode leetcode-spa; do
   for target in prod ppd; do
     cp "$REPO_ROOT/apps/$app/$target.json" "apps/$app/$target.json"
     capture env DRY_RUN=true ./scripts/deploy-railway.sh "apps/$app/$target.json"
-    check "configuración existente $app/$target sigue siendo válida" validated_with_docker
+    check "configuración existente $app/$target sigue siendo válida" validated_with_curl
   done
 done
 
@@ -390,11 +448,11 @@ for target in prod ppd; do
     step="${step//"$MATRIX_ENV_EXPRESSION"/$target}"
     capture bash -e -o pipefail -c "$step"
     if [[ "$tag" == 1.2.3 || ( "$target" == ppd && "$tag" == 1.2.3-rc.1 ) ]]; then
-      check "deploy.yml valida $target:$tag" validated_with_docker
+      check "deploy.yml valida $target:$tag" validated_with_curl "$tag"
       step="${DEPLOY_STEP//"$CONFIG_EXPRESSION"/apps\/api-leetcode\/$target.json}"
       step="${step//"$MATRIX_ENV_EXPRESSION"/$target}"
       capture bash -e -o pipefail -c "$step"
-      check "deploy.yml despliega $target:$tag con mocks" simulated_deploy_succeeded
+      check "deploy.yml despliega $target:$tag con mocks" simulated_deploy_succeeded "$tag"
     else
       check "deploy.yml rechaza $target:'$tag'" rejected_before_network
     fi
@@ -403,7 +461,7 @@ for target in prod ppd; do
     step="${step//"$IMAGE_EXPRESSION"/ditmar\/api-leetcode:$tag}"
     capture bash -e -o pipefail -c "$step"
     if [[ "$tag" == 1.2.3 || ( "$target" == ppd && "$tag" == 1.2.3-rc.1 ) ]]; then
-      check "rollback.yml valida $target:$tag" validated_with_docker
+      check "rollback.yml valida $target:$tag" validated_with_curl "$tag"
     else
       check "rollback.yml rechaza $target:'$tag'" rejected_before_network
     fi
