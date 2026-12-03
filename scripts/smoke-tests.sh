@@ -17,7 +17,7 @@ error() {
 
 blocked() {
   printf 'BLOCKED: %s\n' "$*" >&2
-  exit 1
+  exit 2
 }
 
 pass() {

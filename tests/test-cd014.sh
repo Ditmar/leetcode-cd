@@ -15,17 +15,25 @@ pass() {
   printf 'PASS: %s\n' "$*"
 }
 
-expect_failure() {
+expect_exit() {
   local description="$1"
-  local expected="$2"
+  local expected_status="$2"
+  local expected_message="$3"
+  shift
   shift
   shift
   local output
+  local actual_status
 
   if output=$("$@" 2>&1); then
-    fail "$description unexpectedly succeeded"
+    actual_status=0
+  else
+    actual_status=$?
   fi
-  [[ "$output" == *"$expected"* ]] || fail "$description did not report '$expected': $output"
+  [[ "$actual_status" == "$expected_status" ]] ||
+    fail "$description exited $actual_status; expected $expected_status: $output"
+  [[ "$output" == *"$expected_message"* ]] ||
+    fail "$description did not report '$expected_message': $output"
   LAST_FAILURE_OUTPUT="$output"
   printf '%s\n' "$output"
   pass "$description"
@@ -142,7 +150,7 @@ run_smoke() {
     bash "$ROOT/scripts/smoke-tests.sh" "$ROOT/$config" "$@"
 }
 
-expect_failure "healthy API stops safely at blocked account test" \
+expect_exit "healthy API is blocked from account smoke" 2 \
   "BLOCKED: signup/login smoke requires a supported test-user cleanup mechanism" run_smoke \
   apps/api-leetcode/ppd.json api_ok
 output="$LAST_FAILURE_OUTPUT"
@@ -150,23 +158,23 @@ output="$LAST_FAILURE_OUTPUT"
   fail "healthy API read-only checks were not verified"
 pass "API read-only contracts pass and user creation remains blocked"
 
-expect_failure "unavailable API readiness fails" \
+expect_exit "unavailable API readiness fails" 1 \
   "GET /health/ready: readiness was not confirmed after 3 attempts" \
   run_smoke apps/api-leetcode/ppd.json readiness_fail
-expect_failure "API courses HTTP 500 fails" \
+expect_exit "API courses HTTP 500 fails" 1 \
   "GET /api/courses: expected HTTP 200, received HTTP 500" \
   run_smoke apps/api-leetcode/ppd.json courses_500
-expect_failure "API problems with invalid JSON structure fails" \
+expect_exit "API problems with invalid JSON structure fails" 1 \
   "GET /api/problems: response does not match the problems contract" \
   run_smoke apps/api-leetcode/ppd.json problems_invalid
-expect_failure "API request timeout fails" \
+expect_exit "API request timeout fails" 1 \
   "GET /health/ready: readiness was not confirmed after 3 attempts" \
   run_smoke apps/api-leetcode/ppd.json timeout
-expect_failure "API connection failure fails" \
+expect_exit "API connection failure fails" 1 \
   "GET /health/ready: readiness was not confirmed after 3 attempts" \
   run_smoke apps/api-leetcode/ppd.json connection_error
 
-expect_failure "valid SPA pages stop because expected version is not established" \
+expect_exit "valid SPA pages are blocked by unverified expected version" 2 \
   "BLOCKED: SPA version cannot be verified against the deployed image from current configuration" run_smoke \
   apps/leetcode-spa/ppd.json spa_ok
 output="$LAST_FAILURE_OUTPUT"
@@ -174,10 +182,10 @@ output="$LAST_FAILURE_OUTPUT"
   fail "SPA page checks or packageVersion inspection did not run"
 pass "SPA page content passes while unverified version cannot authorize success"
 
-expect_failure "SPA sysinfo without packageVersion fails" \
+expect_exit "SPA sysinfo without packageVersion fails" 1 \
   "GET /sysinfo: packageVersion is missing or invalid" run_smoke \
   apps/leetcode-spa/ppd.json sysinfo_missing_version
-expect_failure "production sysinfo 404 fails" \
+expect_exit "production sysinfo 404 fails" 1 \
   "GET /sysinfo: expected HTTP 200, received HTTP 404" \
   run_smoke apps/leetcode-spa/prod.json sysinfo_unavailable
 
