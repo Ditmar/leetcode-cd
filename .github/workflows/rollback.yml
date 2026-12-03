@@ -33,7 +33,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write # para commitear el estado del rollback
 
 jobs:
   rollback:
@@ -52,19 +52,11 @@ jobs:
       cancel-in-progress: false
 
     steps:
-      - name: Generate GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CD_APP_ID }}
-          private-key: ${{ secrets.CD_APP_PRIVATE_KEY }}
-          permission-contents: write
-
       - uses: actions/checkout@v4
         with:
           ref: master
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install dependencies
         run: sudo apt-get install -y -qq jq
