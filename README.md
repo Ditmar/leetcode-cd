@@ -124,8 +124,9 @@ It runs on every push to `master` that changes `apps/**/ppd.json` or `apps/**/pr
 | Secret                                   | Used by                                     | Description                                                                                                     |
 | ---------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `RAILWAY_API_TOKEN`                      | `deploy.yml`, `rollback.yml`                | Railway API token (Railway → Account Settings → Tokens). Required.                                              |
-| `GITHUB_TOKEN` | `deploy.yml`, `promote.yml`, `rollback.yml` | Provided automatically by GitHub: checkout, pushes to `master`, and branch and PR creation in `promote.yml`. |
-| `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | None today                                  | Read by `validate-image.sh` for private images, but **the workflows do not pass them**. Keep the images public. |
+| `GITHUB_TOKEN` | `deploy.yml`, `promote.yml`, `rollback.yml` | Provided automatically by GitHub: checkout, and branch and PR creation in `promote.yml`. Pushes to `master` use the GitHub App token instead. |
+| `CD_APP_ID` / `CD_APP_PRIVATE_KEY` | `deploy.yml`, `rollback.yml` | Environment secrets of `ppd` and `prod` for the GitHub App that pushes deploy metadata and rollback commits to `master` (see [Decision: how deploy state is kept](#decision-how-deploy-state-is-kept-cd-011)). Required. |
+| `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | `deploy.yml`, `rollback.yml`                | Optional. Passed to `validate-image.sh` for private Docker Hub repositories and higher rate limits. |
 
 ### 2. GitHub Environments (for approvals)
 
@@ -146,7 +147,7 @@ Settings → Actions → General → **Allow GitHub Actions to create and approv
 - **`jq`** and **`curl`**
 - **`git`**
 - **`gh`** (GitHub CLI), authenticated with `gh auth login`, only for the examples that open a PR
-- Docker is optional: `validate-image.sh` falls back to the Docker Hub API
+- Docker is not required: `validate-image.sh` queries the Docker Hub Registry API directly with `curl` and `jq`
 
 The scripts are stored in git without the executable bit (mode 100644), so every example runs them with `bash scripts/<name>.sh`. No `chmod` is needed.
 
@@ -415,7 +416,7 @@ secrets or real calls to Railway or Docker Hub.
 | `Config de origen no encontrado`                                  | The `app` name is wrong. It must match a folder in `apps/`.                           |
 | Deploy did not start after merging                                | The PR did not modify `apps/**/ppd.json` or `apps/**/prod.json`.                      |
 | Image validation fails                                            | The tag does not exist on Docker Hub, or it is `latest`. Check the spelling.          |
-| Image is private and validation is skipped or fails               | The workflows do not pass Docker Hub credentials. Make the image public.              |
+| Image is private and validation fails                             | Configure the `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` GitHub Secrets (or make the image public). |
 | Promote workflow cannot open the PR                               | Enable "Allow GitHub Actions to create and approve pull requests" (see setup step 3). |
 | Workflow is green but the app is down or still on the old version | The run only requests the deploy. Check the deployment status and logs in Railway.    |
 | Rollback restored the same image                                  | `strategy=git-history` picked the current image. Run it again with `manual-tag`.      |
@@ -425,7 +426,6 @@ secrets or real calls to Railway or Docker Hub.
 - The app repositories do not update this repo; the `image` edit is manual (CD-008).
 - `rollback.yml` deploys first and pushes to `master` directly, without a PR (CD-011).
 - `promote.yml` does not skip a promotion when `prod` already has the same image; it opens a PR anyway.
-- `validate-image.sh` continues if Docker Hub answers with an unexpected status or if `curl` / `jq` are missing.
 - `deploy-railway.sh` requests the Railway deploy and finishes; it does not wait for the result or run a health check.
 
 
