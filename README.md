@@ -106,9 +106,34 @@ It runs on every push to `master` that changes `apps/**/ppd.json` or `apps/**/pr
 1. Waits for approval if the GitHub Environment (`ppd` / `prod`) requires it.
 2. Validates that the Docker image exists (`scripts/validate-image.sh`).
 3. Updates the image in Railway and **requests** the deploy (`scripts/deploy-railway.sh`).
-4. Commits the new `deployedAt`, `deployedBy` and `commitSha` back to `master` (`[skip ci]`).
+4. Runs the configured smoke checks after the deploy request and records their result.
+5. Uploads the result artifact, including when smoke checks fail or are blocked.
+6. Commits the new `deployedAt`, `deployedBy` and `commitSha` back to `master` (`[skip ci]`) only when the job succeeds.
 
-> **A green run means the deploy request was sent to Railway, not that the app is running.** The workflow does not wait for the build to finish and does not run a health check. Always verify in Railway (see [How do I verify a deployment?](#how-do-i-verify-a-deployment)).
+> **A green run means the deploy request was sent to Railway and the configured smoke checks succeeded.** The workflow does not correlate a Railway deployment ID with the response, so always verify the active deployment in Railway (see [How do I verify a deployment?](#how-do-i-verify-a-deployment)).
+
+### CD-014 smoke checks and promotion gate
+
+Each deployment matrix entry runs `scripts/run-smoke-tests-and-record.sh`. The smoke phase is limited to 105 seconds; the wrapper allows 2 seconds for forced termination before recording the result. Exit codes map to `PASSED` (0), `FAILED` (1), and `BLOCKED` (2); timeouts and unexpected exits are `FAILED`. The JSON result contains the application, environment, exact configured image, status, UTC timestamp, and GitHub run ID and attempt. `deploy.yml` uploads it as an artifact even when the smoke step fails or is blocked, and updates deployment metadata only after a successful job.
+
+The API smoke checks cover `GET /health/ready`, `GET /api/courses`, and `GET /api/problems`. Signup and login are deliberately `BLOCKED`: the API has those routes, but no supported, verified user-cleanup mechanism is available. Tests do not create an account. Unblocking those checks requires an API-supported cleanup mechanism and a safe test-user procedure.
+
+The SPA checks `GET /` and `GET /problems`, then inspects `packageVersion` from `GET /sysinfo`. An HTTP 404 is `BLOCKED` because production security middleware hides that route. A valid SemVer value in an HTTP 200 response is also `BLOCKED` until there is a trusted, verified relationship between that package version and the deployed Docker image. Missing or invalid version data, connection errors, and other unexpected HTTP statuses are `FAILED`.
+
+Before opening a promotion PR, `promote.yml` uses the GitHub Actions API (`actions: read`) to find the latest relevant PPD matrix job and its current attempt, retrieve that run's smoke artifact, and verify `PASSED`, application, PPD environment, exact image, run ID, attempt, and result timestamp. Missing, expired, malformed, mismatched, or unverifiable evidence blocks promotion. A later unsuccessful or unidentifiable deploy run cannot be replaced with older passing evidence.
+
+Run the local suites without deploying:
+
+```bash
+bash tests/test-cd014.sh
+bash tests/test-smoke-result.sh
+bash tests/test-verify-smoke-result.sh
+bash tests/test-deploy-smoke.sh
+bash tests/test-promote-smoke.sh
+bash tests/test-pr-checks.sh
+```
+
+These suites use local mocks; they do not prove a real GitHub Actions run and do not call Railway. Direct `deploy.yml` dispatch to production and merged changes to production configuration remain separate paths; repository branch rules and production environment approvals are needed to constrain them.
 
 ---
 
@@ -162,6 +187,8 @@ Each `apps/<app>/<env>.json` describes the desired state of one deployment:
   "railwayEnvironmentId": "xxxx",
   "railwayService": "api-leetcode",
   "railwayServiceId": "xxxx",
+  "baseUrl": "https://api-leetcode-ppd.up.railway.app",
+  "healthUrl": "https://api-leetcode-ppd.up.railway.app/health",
   "deployedAt": "YYYY-MM-DDTHH:MM:SSZ",
   "deployedBy": "<github-user>",
   "commitSha": "<short-sha>",
@@ -171,6 +198,7 @@ Each `apps/<app>/<env>.json` describes the desired state of one deployment:
 
 **Rules:**
 
+- `baseUrl` is the HTTP(S) origin used by smoke tests and must match the configured `healthUrl` origin.
 - `image` must never be `latest` in `ppd` or `prod`.
 - In deployment PRs, only change `image` (and optionally `notes`).
 - `deployedAt`, `deployedBy` and `commitSha` are updated automatically. `commitSha` is the commit of **this repo** that triggered the deploy, not the app's source commit. `pending` means the pipeline never deployed it.

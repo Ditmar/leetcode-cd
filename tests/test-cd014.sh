@@ -129,6 +129,15 @@ case "$path" in
       elif [[ "$scenario" == "sysinfo_unavailable" ]]; then
         status=404
         body='Not found'
+      elif [[ "$scenario" == "sysinfo_invalid_version" ]]; then
+        body='<pre>{"packageVersion":"not-a-version"}</pre>'
+      elif [[ "$scenario" == "sysinfo_empty_version" ]]; then
+        body='<pre>{"packageVersion":" "}</pre>'
+      elif [[ "$scenario" == "sysinfo_500" ]]; then
+        status=500
+        body='Internal server error'
+      elif [[ "$scenario" == "sysinfo_connection_error" ]]; then
+        exit 7
       fi
     else
       status=404
@@ -185,8 +194,20 @@ pass "SPA page content passes while unverified version cannot authorize success"
 expect_exit "SPA sysinfo without packageVersion fails" 1 \
   "GET /sysinfo: packageVersion is missing or invalid" run_smoke \
   apps/leetcode-spa/ppd.json sysinfo_missing_version
-expect_exit "production sysinfo 404 fails" 1 \
-  "GET /sysinfo: expected HTTP 200, received HTTP 404" \
+expect_exit "invalid SPA packageVersion format fails" 1 \
+  "GET /sysinfo: packageVersion is missing or invalid" run_smoke \
+  apps/leetcode-spa/ppd.json sysinfo_invalid_version
+expect_exit "empty SPA packageVersion fails" 1 \
+  "GET /sysinfo: packageVersion is missing or invalid" run_smoke \
+  apps/leetcode-spa/ppd.json sysinfo_empty_version
+expect_exit "production sysinfo 404 is blocked" 2 \
+  "BLOCKED: SPA version is hidden in production (/sysinfo returned HTTP 404)" \
   run_smoke apps/leetcode-spa/prod.json sysinfo_unavailable
+expect_exit "SPA sysinfo HTTP 500 fails" 1 \
+  "GET /sysinfo: expected HTTP 200, received HTTP 500" \
+  run_smoke apps/leetcode-spa/ppd.json sysinfo_500
+expect_exit "SPA sysinfo connection failure fails" 1 \
+  "GET /sysinfo: request failed or exceeded its time limit" \
+  run_smoke apps/leetcode-spa/ppd.json sysinfo_connection_error
 
 printf 'CD-014 local smoke-script tests passed; account cleanup and production version verification remain blocked.\n'

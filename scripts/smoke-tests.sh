@@ -86,6 +86,27 @@ require_http_200() {
   [[ "$HTTP_STATUS" == "200" ]] || error "$label: expected HTTP 200, received HTTP ${HTTP_STATUS:-unknown}"
 }
 
+is_valid_semver() {
+  local version="$1"
+  local prerelease=""
+  local identifier
+  local -a identifiers
+
+  [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+)(\.[0-9A-Za-z-]+)*)?(\+([0-9A-Za-z-]+)(\.[0-9A-Za-z-]+)*)?$ ]] ||
+    return 1
+
+  if [[ "$version" == *-* ]]; then
+    prerelease="${version#*-}"
+    prerelease="${prerelease%%+*}"
+    IFS='.' read -r -a identifiers <<< "$prerelease"
+    for identifier in "${identifiers[@]}"; do
+      if [[ "$identifier" =~ ^[0-9]+$ && "$identifier" =~ ^0[0-9]+$ ]]; then
+        return 1
+      fi
+    done
+  fi
+}
+
 check_api() {
   local attempt
   local ready=false
@@ -137,6 +158,8 @@ check_api() {
 }
 
 check_spa() {
+  local package_version
+
   require_http_200 "/" "GET /"
   grep -Fq 'Build skill one problem at a time.' "$response_file" ||
     error "GET /: expected homepage heading was not found"
@@ -147,8 +170,14 @@ check_spa() {
     error "GET /problems: expected page title was not found"
   pass "GET /problems"
 
-  require_http_200 "/sysinfo" "GET /sysinfo"
-  grep -Eq '"packageVersion"[[:space:]]*:[[:space:]]*"[^"]+"' "$response_file" ||
+  request "/sysinfo" || error "GET /sysinfo: request failed or exceeded its time limit"
+  if [[ "$HTTP_STATUS" == "404" ]]; then
+    blocked "SPA version is hidden in production (/sysinfo returned HTTP 404)"
+  fi
+  [[ "$HTTP_STATUS" == "200" ]] ||
+    error "GET /sysinfo: expected HTTP 200, received HTTP ${HTTP_STATUS:-unknown}"
+  package_version="$(sed -nE 's/.*"packageVersion"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$response_file" | head -n 1)"
+  is_valid_semver "$package_version" ||
     error "GET /sysinfo: packageVersion is missing or invalid"
   printf 'INFO: /sysinfo contains packageVersion, but no trusted expected version is available.\n'
   blocked "SPA version cannot be verified against the deployed image from current configuration"
