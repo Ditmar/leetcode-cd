@@ -9,8 +9,8 @@
   "railwayService": "leetcode-spa",
   "railwayServiceId": "19f2ad7f-a70e-4aec-b688-8f88b0272c4c",
   "healthUrl": "https://leetcode-spa-production.up.railway.app/health",
-  "deployedAt": "2026-11-11T14:02:22Z",
+  "deployedAt": "2026-12-03T05:09:47Z",
   "deployedBy": "Ditmar",
-  "commitSha": "397057b",
+  "commitSha": "e950268",
   "notes": "Stable release — approved by product team on 2026-05-20"
 }
