@@ -54,6 +54,7 @@ For changes that do not require screenshots, write `N/A`.
 - [ ] No new warnings have been introduced.
 - [ ] Required CI checks pass.
 - [ ] Documentation has been updated when necessary.
+- [ ] Migration tested on a copy of production data (or N/A when no migration is included).
 - [ ] Screenshots or evidence have been attached when applicable.
 - [ ] No unrelated files have been modified.
 - [ ] Review comments have been addressed.
