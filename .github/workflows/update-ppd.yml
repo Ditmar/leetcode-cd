@@ -1,0 +1,223 @@
+name: Update ppd image (auto PR)
+
+# CD-008: an app repository published a new image from master and asks this
+# repo to deploy it to ppd. This workflow:
+#   1. validates the request (app folder, image repository, ppd tag policy),
+#   2. changes ONLY `image` and `notes` in apps/<app>/ppd.json,
+#   3. pushes the fixed branch auto-ppd/<app> (rebuilt from master each time),
+#   4. opens a PR, or updates the open one for that branch (never duplicates).
+#
+# Nothing is deployed here: deploy.yml runs only after the PR is reviewed and
+# merged. prod.json is never touched; only promote.yml changes prod.
+#
+# Senders: .github/workflows/request-ppd-update.yml (reusable workflow called
+# by the app repos), or the manual "Run workflow" button below.
+on:
+  repository_dispatch:
+    types: [update-ppd-image]
+
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "App (e.g. api-leetcode)"
+        required: true
+        type: string
+      image:
+        description: "Full image (e.g. ditmar/api-leetcode:1.2.3)"
+        required: true
+        type: string
+      notes:
+        description: "Optional notes saved in ppd.json"
+        required: false
+        type: string
+
+# The default GITHUB_TOKEN is read-only here. Writes use a GitHub App token
+# (or the CD_REPO_TOKEN fallback) so the PR events trigger pr-checks.yml
+# (GitHub does not start workflows for events created with the GITHUB_TOKEN).
+permissions:
+  contents: read
+
+# One run at a time per app; a second merge waits and then updates the same PR.
+concurrency:
+  group: update-ppd-${{ github.event.client_payload.app || inputs.app }}
+  cancel-in-progress: false
+
+jobs:
+  update-ppd:
+    name: Update ppd for ${{ github.event.client_payload.app || inputs.app }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      APP_NAME: ${{ github.event.client_payload.app || inputs.app }}
+      IMAGE: ${{ github.event.client_payload.image || inputs.image }}
+      NOTES: ${{ github.event.client_payload.notes || inputs.notes }}
+      SOURCE_REPO: ${{ github.event.client_payload.source_repo }}
+      SOURCE_SHA: ${{ github.event.client_payload.source_sha }}
+      SOURCE_RUN_URL: ${{ github.event.client_payload.source_run_url }}
+
+    steps:
+      # Preferred: GitHub App "leetcode-cd-bot" installed only on this repo
+      # (variable CD_APP_CLIENT_ID + secret CD_APP_PRIVATE_KEY). The PR author
+      # is the bot, so any maintainer can approve it, and the token lives 1 h.
+      # Fallback: fine-grained PAT in secret CD_REPO_TOKEN.
+      - name: Choose credentials
+        id: auth
+        env:
+          APP_CLIENT_ID: ${{ vars.CD_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}
+          CD_REPO_TOKEN: ${{ secrets.CD_REPO_TOKEN }}
+        run: |
+          if [[ -n "$APP_CLIENT_ID" && -n "$APP_PRIVATE_KEY" ]]; then
+            echo "mode=app" >> "$GITHUB_OUTPUT"
+            echo "Using the GitHub App."
+          elif [[ -n "$CD_REPO_TOKEN" ]]; then
+            echo "mode=pat" >> "$GITHUB_OUTPUT"
+            echo "::warning::Using the CD_REPO_TOKEN fallback. The PR author will be the token owner, who cannot approve it."
+          else
+            echo "::error::No credentials. Set CD_APP_CLIENT_ID (variable) + CD_APP_PRIVATE_KEY (secret), or CD_REPO_TOKEN. See README → Automatic ppd PRs from the app repos (CD-008)."
+            exit 1
+          fi
+
+      - name: Create GitHub App token
+        id: app-token
+        if: steps.auth.outputs.mode == 'app'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Check out master
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: master
+          token: ${{ steps.app-token.outputs.token || secrets.CD_REPO_TOKEN }}
+
+      - name: Validate request and update ppd.json
+        id: update
+        run: |
+          set -euo pipefail
+          # Only accept source metadata with a safe shape; it ends in the PR body.
+          if [[ -n "$SOURCE_REPO" && ! "$SOURCE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid source_repo in payload."
+            exit 1
+          fi
+          if [[ -n "$SOURCE_SHA" && ! "$SOURCE_SHA" =~ ^[0-9a-f]{7,40}$ ]]; then
+            echo "::error::Invalid source_sha in payload."
+            exit 1
+          fi
+          if [[ -n "$SOURCE_RUN_URL" && ! "$SOURCE_RUN_URL" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(/attempts/[0-9]+)?$ ]]; then
+            echo "::error::Invalid source_run_url in payload."
+            exit 1
+          fi
+
+          bash scripts/update-ppd-image.sh "$APP_NAME" "$IMAGE" "$NOTES" | tee -a "$GITHUB_OUTPUT"
+
+          # Guard: this workflow may change apps/<app>/ppd.json and nothing else.
+          CHANGED="$(git status --porcelain)"
+          if [[ -n "$CHANGED" && "$CHANGED" != " M apps/$APP_NAME/ppd.json" ]]; then
+            echo "::error::Unexpected changes: $CHANGED"
+            exit 1
+          fi
+
+      - name: Verify image on Docker Hub
+        if: steps.update.outputs.changed == 'true'
+        env:
+          RAILWAY_ENVIRONMENT: ppd
+        run: bash scripts/validate-pr-image.sh "$IMAGE"
+
+      - name: Nothing to do
+        if: steps.update.outputs.changed != 'true'
+        run: |
+          echo "apps/$APP_NAME/ppd.json on master already uses $IMAGE. No PR needed."
+          echo "ℹ️ \`apps/$APP_NAME/ppd.json\` already uses \`$IMAGE\`. No PR opened." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push branch and open or update the PR
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.CD_REPO_TOKEN }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          CONFIG_FILE: ${{ steps.update.outputs.config_file }}
+          PREVIOUS_IMAGE: ${{ steps.update.outputs.previous_image }}
+        run: |
+          set -euo pipefail
+          BRANCH="auto-ppd/$APP_NAME"
+          TAG="${IMAGE##*:}"
+          TITLE="deploy($APP_NAME/ppd): → $TAG"
+
+          SOURCE_LINE="manual run by @$GITHUB_ACTOR"
+          if [[ -n "$SOURCE_REPO" ]]; then
+            SOURCE_LINE="\`$SOURCE_REPO\`"
+            if [[ -n "$SOURCE_SHA" ]]; then
+              SOURCE_LINE="$SOURCE_LINE @ [\`${SOURCE_SHA:0:7}\`](https://github.com/$SOURCE_REPO/commit/$SOURCE_SHA)"
+            fi
+            if [[ -n "$SOURCE_RUN_URL" ]]; then
+              SOURCE_LINE="$SOURCE_LINE ([build run]($SOURCE_RUN_URL))"
+            fi
+          fi
+          NEW_NOTES="$(jq -r '.notes' "$CONFIG_FILE")"
+
+          # Sign the commit as the App bot when there is one.
+          BOT_NAME="github-actions[bot]"
+          BOT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          if [[ -n "$APP_SLUG" ]]; then
+            BOT_NAME="${APP_SLUG}[bot]"
+            if BOT_ID="$(gh api "users/${APP_SLUG}[bot]" --jq .id)"; then
+              BOT_EMAIL="${BOT_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
+            fi
+          fi
+          git config user.name  "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          # The branch belongs to this workflow: rebuild it from master every
+          # time so the PR always holds exactly one commit on top of master.
+          git checkout -B "$BRANCH"
+          git add "$CONFIG_FILE"
+          git commit -m "$TITLE" -m "Requested by: $SOURCE_LINE"
+          git push --force origin "$BRANCH"
+
+          BODY_FILE="$(mktemp)"
+          {
+            echo "## Automatic ppd update (CD-008)"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| App | \`$APP_NAME\` |"
+            echo "| File | \`$CONFIG_FILE\` |"
+            echo "| Current image (master) | \`$PREVIOUS_IMAGE\` |"
+            echo "| New image | \`$IMAGE\` |"
+            echo "| Source | $SOURCE_LINE |"
+            echo ""
+            echo "**Notes:** $NEW_NOTES"
+            echo ""
+            echo "Only \`image\` and \`notes\` of \`ppd.json\` change. \`prod.json\` is not touched: promote with **Promote Between Environments** after the ppd smoke test."
+            echo ""
+            echo "### Before approving"
+            echo "- [ ] Pull Request Checks are green (config, protected fields, image on Docker Hub)"
+            echo "- [ ] The release of \`$APP_NAME\` is the one you expect"
+            echo ""
+            echo "> Merging this PR deploys \`$IMAGE\` to **ppd** (deploy.yml). This PR is updated in place if a newer image arrives before merge."
+          } > "$BODY_FILE"
+
+          PR_NUMBER="$(gh pr list --head "$BRANCH" --base master --state open \
+            --json number --jq '.[0].number // empty')"
+          if [[ -n "$PR_NUMBER" ]]; then
+            gh pr edit "$PR_NUMBER" --title "$TITLE" --body-file "$BODY_FILE"
+            PR_URL="$(gh pr view "$PR_NUMBER" --json url --jq .url)"
+            ACTION="Updated"
+          else
+            PR_URL="$(gh pr create --base master --head "$BRANCH" \
+              --title "$TITLE" --body-file "$BODY_FILE")"
+            ACTION="Opened"
+          fi
+
+          echo "$ACTION PR: $PR_URL"
+          {
+            echo "## ✅ $ACTION ppd PR for \`$APP_NAME\`"
+            echo ""
+            echo "\`$PREVIOUS_IMAGE\` → \`$IMAGE\`"
+            echo ""
+            echo "$PR_URL"
+          } >> "$GITHUB_STEP_SUMMARY"

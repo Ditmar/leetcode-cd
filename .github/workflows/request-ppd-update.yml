@@ -1,0 +1,143 @@
+name: Request ppd update (reusable)
+
+# CD-008: reusable workflow for the APP repositories (api-leetcode,
+# leetcode-spa, ...). Call it after the image is pushed to Docker Hub from
+# master. It sends a `repository_dispatch` (update-ppd-image) to leetcode-cd,
+# where update-ppd.yml opens or updates the ppd PR.
+#
+# Example (in the app repo, after the job that pushes the image):
+#
+#   request-ppd:
+#     needs: release            # the job/workflow that pushed the image
+#     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+#     uses: Ditmar/leetcode-cd/.github/workflows/request-ppd-update.yml@master
+#     with:
+#       app: api-leetcode
+#       image: ditmar/api-leetcode:${{ needs.release.outputs.version }}
+#       app_client_id: ${{ vars.CD_APP_CLIENT_ID }}
+#     secrets:
+#       CD_APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}
+#
+# Credentials: the GitHub App (app_client_id + CD_APP_PRIVATE_KEY) is preferred;
+# its token is limited to the CD repository and `contents: write`, the minimum
+# GitHub accepts for repository_dispatch. CD_REPO_TOKEN (fine-grained PAT) is
+# the fallback.
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: "Folder under apps/ in leetcode-cd (e.g. api-leetcode)"
+        required: true
+        type: string
+      image:
+        description: "Image pushed to Docker Hub (e.g. ditmar/api-leetcode:1.2.3)"
+        required: true
+        type: string
+      notes:
+        description: "Optional notes. Default: source repo, short SHA and commit title."
+        required: false
+        type: string
+        default: ""
+      cd_repository:
+        description: "CD repository that receives the event (owner/name)"
+        required: false
+        type: string
+        default: Ditmar/leetcode-cd
+      app_client_id:
+        description: "Client ID of the GitHub App installed on the CD repository"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      CD_APP_PRIVATE_KEY:
+        description: "Private key of the GitHub App (preferred)"
+        required: false
+      CD_REPO_TOKEN:
+        description: "Fallback: fine-grained token with Contents: write on the CD repository only"
+        required: false
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Request ppd PR in leetcode-cd
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Choose credentials
+        id: auth
+        env:
+          APP_CLIENT_ID: ${{ inputs.app_client_id }}
+          APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}
+          CD_REPO_TOKEN: ${{ secrets.CD_REPO_TOKEN }}
+          CD_REPOSITORY: ${{ inputs.cd_repository }}
+        run: |
+          if [[ ! "$CD_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid cd_repository: $CD_REPOSITORY"
+            exit 1
+          fi
+          {
+            echo "owner=${CD_REPOSITORY%%/*}"
+            echo "repo=${CD_REPOSITORY#*/}"
+          } >> "$GITHUB_OUTPUT"
+          if [[ -n "$APP_CLIENT_ID" && -n "$APP_PRIVATE_KEY" ]]; then
+            echo "mode=app" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$CD_REPO_TOKEN" ]]; then
+            echo "mode=pat" >> "$GITHUB_OUTPUT"
+            echo "::warning::Using the CD_REPO_TOKEN fallback instead of the GitHub App."
+          else
+            echo "::error::No credentials. Pass app_client_id + CD_APP_PRIVATE_KEY, or CD_REPO_TOKEN."
+            exit 1
+          fi
+
+      - name: Create GitHub App token
+        id: app-token
+        if: steps.auth.outputs.mode == 'app'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app_client_id }}
+          private-key: ${{ secrets.CD_APP_PRIVATE_KEY }}
+          owner: ${{ steps.auth.outputs.owner }}
+          repositories: ${{ steps.auth.outputs.repo }}
+          permission-contents: write
+
+      - name: Send repository_dispatch
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.CD_REPO_TOKEN }}
+          APP_NAME: ${{ inputs.app }}
+          IMAGE: ${{ inputs.image }}
+          NOTES: ${{ inputs.notes }}
+          CD_REPOSITORY: ${{ inputs.cd_repository }}
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$APP_NAME" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+            echo "::error::Invalid app name: $APP_NAME"
+            exit 1
+          fi
+          TAG="${IMAGE##*:}"
+          if [[ "$IMAGE" != *:* || "$TAG" == "latest" ]]; then
+            echo "::error::Image must have an explicit version tag (not latest): $IMAGE"
+            exit 1
+          fi
+
+          if [[ -z "$NOTES" ]]; then
+            TITLE="${HEAD_COMMIT_MESSAGE%%$'\n'*}"
+            NOTES="$GITHUB_REPOSITORY@${GITHUB_SHA:0:7}: ${TITLE:-release $TAG}"
+          fi
+
+          jq -n \
+            --arg app "$APP_NAME" \
+            --arg image "$IMAGE" \
+            --arg notes "$NOTES" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg sha "$GITHUB_SHA" \
+            --arg run "$RUN_URL" \
+            '{event_type: "update-ppd-image",
+              client_payload: {app: $app, image: $image, notes: $notes,
+                               source_repo: $repo, source_sha: $sha, source_run_url: $run}}' \
+          | gh api --method POST "repos/$CD_REPOSITORY/dispatches" --input -
+
+          echo "Requested ppd update in $CD_REPOSITORY: $APP_NAME → $IMAGE"
+          echo "✅ Requested ppd PR in \`$CD_REPOSITORY\`: \`$APP_NAME\` → \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
