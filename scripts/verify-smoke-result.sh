@@ -8,17 +8,19 @@ error() {
   exit 1
 }
 
-if (($# != 3)); then
-  error "Usage: $0 <ppd-config.json> <result.json> <expected-run-id>"
+if (($# != 4)); then
+  error "Usage: $0 <ppd-config.json> <result.json> <expected-run-id> <expected-run-attempt>"
 fi
 
 CONFIG_FILE="$1"
 RESULT_FILE="$2"
 EXPECTED_RUN_ID="$3"
+EXPECTED_RUN_ATTEMPT="$4"
 
 [[ -f "$CONFIG_FILE" && -r "$CONFIG_FILE" ]] || error "PPD configuration is missing or unreadable"
 [[ -f "$RESULT_FILE" && -r "$RESULT_FILE" ]] || error "Smoke result is missing or unreadable"
 [[ "$EXPECTED_RUN_ID" =~ ^[1-9][0-9]*$ ]] || error "Expected run ID must be a positive integer"
+[[ "$EXPECTED_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || error "Expected run attempt must be a positive integer"
 command -v jq >/dev/null 2>&1 || error "jq is required"
 
 if ! jq -e -s 'length == 1 and (.[0] | type == "object")' "$CONFIG_FILE" >/dev/null 2>&1; then
@@ -50,6 +52,7 @@ if ! jq -e '
   and (.status | type == "string")
   and (.timestamp | type == "string")
   and (.runId | type == "string" and test("^[1-9][0-9]*$"))
+  and (.runAttempt | type == "string" and test("^[1-9][0-9]*$"))
 ' "$RESULT_FILE" >/dev/null 2>&1; then
   error "Smoke result fields are missing or invalid"
 fi
@@ -67,5 +70,7 @@ fi
 [[ "$(jq -r '.environment' "$RESULT_FILE")" == "ppd" ]] || error "Smoke result environment is not ppd"
 [[ "$(jq -r '.image' "$RESULT_FILE")" == "$IMAGE" ]] || error "Smoke result image does not match PPD configuration"
 [[ "$(jq -r '.runId' "$RESULT_FILE")" == "$EXPECTED_RUN_ID" ]] || error "Smoke result runId does not match expected run ID"
+[[ "$(jq -r '.runAttempt' "$RESULT_FILE")" == "$EXPECTED_RUN_ATTEMPT" ]] || error "Smoke result runAttempt does not match expected run attempt"
 
-printf 'Smoke result verified for %s image %s runId %s\n' "$APP" "$IMAGE" "$EXPECTED_RUN_ID"
+printf 'Smoke result verified for %s image %s runId %s attempt %s\n' \
+  "$APP" "$IMAGE" "$EXPECTED_RUN_ID" "$EXPECTED_RUN_ATTEMPT"
