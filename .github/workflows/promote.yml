@@ -27,6 +27,7 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: write
   pull-requests: write
 
@@ -47,6 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: master
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install jq
@@ -54,6 +56,10 @@ jobs:
 
       - name: Validate promotion direction
         run: |
+          if [[ "$GITHUB_REF" != "refs/heads/master" ]]; then
+            echo "❌ Las promociones solo pueden ejecutarse desde master."
+            exit 1
+          fi
           if [[ ! "$APP_NAME" =~ ^[a-z0-9-]+$ ]]; then
             echo "❌ Nombre de app inválido: $APP_NAME"
             exit 1
@@ -93,12 +99,22 @@ jobs:
           COMMIT_SHA=$(jq -r '.commitSha' "$FROM_FILE")
           DEPLOYED_AT=$(jq -r '.deployedAt' "$FROM_FILE")
 
-          echo "image=$IMAGE"           >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG"               >> "$GITHUB_OUTPUT"
-          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
-          echo "deployed_at=$DEPLOYED_AT" >> "$GITHUB_OUTPUT"
+          {
+            echo "image=$IMAGE"
+            echo "tag=$TAG"
+            echo "commit_sha=$COMMIT_SHA"
+            echo "deployed_at=$DEPLOYED_AT"
+          } >> "$GITHUB_OUTPUT"
 
           echo "📦 Imagen a promover: $IMAGE"
+
+      - name: Verify latest PPD smoke result
+        run: |
+          bash scripts/check-ppd-smoke-for-promotion.sh \
+            "apps/$APP_NAME/$FROM_ENVIRONMENT.json" "$SOURCE_IMAGE"
+        env:
+          SOURCE_IMAGE: ${{ steps.source.outputs.image }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Guard against latest tag in prod/ppd
         run: |
@@ -164,6 +180,8 @@ jobs:
           if [[ -n "$PROMOTION_NOTES" ]]; then
             NOTES_LINE=$(printf '**Notas:** %s' "$PROMOTION_NOTES")
           fi
+          # Keep Markdown backticks literal in the single-quoted printf format.
+          # shellcheck disable=SC2016
           PR_BODY=$(printf '## Promoción de ambiente\n\n**App:** `%s`\n**De:** `%s` → **A:** `%s`\n**Imagen:** `%s`\n**Commit:** `%s`\n**Promovido por:** @%s\n\n---\n\n### Checklist antes de aprobar\n- [ ] Smoke tests pasaron en `%s`\n- [ ] QA / stakeholder dio sign-off\n- [ ] Imagen validada en Docker Hub\n- [ ] Sin incidentes activos en `%s`\n\n> Merging este PR desplegará automáticamente la imagen en `%s`.\n\n%s' \
             "$APP" "$FROM" "$TO" "$IMAGE" \
             "$COMMIT_SHA" "$GITHUB_ACTOR" \

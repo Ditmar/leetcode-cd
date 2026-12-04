@@ -208,6 +208,26 @@ jobs:
           CONFIG_FILE: ${{ matrix.config_file }}
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
 
+      - name: Read expected SPA version from image metadata
+        if: matrix.app == 'leetcode-spa'
+        id: spa-image-version
+        env:
+          CONFIG_FILE: ${{ matrix.config_file }}
+        run: |
+          IMAGE=$(jq -r '.image' "$CONFIG_FILE")
+          if ! docker pull "$IMAGE" >/dev/null 2>&1; then
+            echo "version=" >> "$GITHUB_OUTPUT"
+            echo "::warning::Could not inspect SPA image metadata; its smoke test will be blocked."
+            exit 0
+          fi
+          VERSION=$(docker image inspect --format='{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE" 2>/dev/null || true)
+          if [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=" >> "$GITHUB_OUTPUT"
+            echo "::warning::SPA image has no valid OCI package-version label; its smoke test will be blocked."
+          fi
+
       - name: Deploy to Railway
         run: |
           chmod +x scripts/deploy-railway.sh
@@ -215,7 +235,25 @@ jobs:
         env:
           CONFIG_FILE: ${{ matrix.config_file }}
 
+      - name: Run smoke tests
+        run: |
+          bash scripts/run-smoke-tests-and-record.sh "$CONFIG_FILE" "$RUNNER_TEMP/smoke-result.json"
+        env:
+          CONFIG_FILE: ${{ matrix.config_file }}
+          SMOKE_TEST_AUTOMATION_TOKEN: ${{ secrets.SMOKE_TEST_AUTOMATION_TOKEN }}
+          SMOKE_DIAGNOSTICS_TOKEN: ${{ secrets.SMOKE_DIAGNOSTICS_TOKEN }}
+          EXPECTED_SPA_VERSION: ${{ steps.spa-image-version.outputs.version }}
+
+      - name: Publish smoke result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ matrix.app }}-${{ matrix.environment }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/smoke-result.json
+          if-no-files-found: warn
+
       - name: Update metadata in config file
+        if: success()
         run: |
           # deploy-railway.sh ya actualiza el JSON, ahora commiteamos el cambio
           git config user.name  "github-actions[bot]"
