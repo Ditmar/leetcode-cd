@@ -123,6 +123,24 @@ smoke_step="$(awk '
   fail "Run smoke tests does not execute the result-recording wrapper"
 [[ "$smoke_step" == *'CONFIG_FILE: ${{ matrix.config_file }}'* ]] ||
   fail "smoke tests do not receive the current matrix configuration"
+[[ "$smoke_step" == *'SMOKE_TEST_AUTOMATION_TOKEN: ${{ secrets.SMOKE_TEST_AUTOMATION_TOKEN }}'* ]] ||
+  fail "smoke tests do not receive the protected API automation secret"
+[[ "$smoke_step" == *'SMOKE_DIAGNOSTICS_TOKEN: ${{ secrets.SMOKE_DIAGNOSTICS_TOKEN }}'* ]] ||
+  fail "smoke tests do not receive the protected SPA diagnostics secret"
+[[ "$smoke_step" == *'EXPECTED_SPA_VERSION: ${{ steps.spa-image-version.outputs.version }}'* ]] ||
+  fail "smoke tests do not receive expected version metadata from the configured image"
+
+version_step="$(awk '
+  /^      - name: Read expected SPA version from image metadata$/ { capture=1 }
+  capture && /^      - name: / && !/Read expected SPA version from image metadata/ { exit }
+  capture { print }
+' "$WORKFLOW")"
+[[ "$version_step" == *"if: matrix.app == 'leetcode-spa'"* ]] ||
+  fail "SPA image metadata is not scoped to the SPA matrix entry"
+[[ "$version_step" == *'docker image inspect --format='*'org.opencontainers.image.version'* ]] ||
+  fail "expected SPA version is not read from the exact Docker image label"
+[[ "$version_step" == *'docker pull "$IMAGE"'* ]] ||
+  fail "configured SPA image is not pulled before its label is inspected"
 
 artifact_step="$(awk '
   /^      - name: Publish smoke result$/ { capture=1 }
@@ -147,11 +165,12 @@ metadata_step="$(awk '
   fail "metadata updates are not gated on successful smoke tests and artifact upload"
 
 deploy_line="$(grep -n '^      - name: Deploy to Railway$' "$WORKFLOW" | cut -d: -f1)"
+version_line="$(grep -n '^      - name: Read expected SPA version from image metadata$' "$WORKFLOW" | cut -d: -f1)"
 smoke_line="$(grep -n '^      - name: Run smoke tests$' "$WORKFLOW" | cut -d: -f1)"
 artifact_line="$(grep -n '^      - name: Publish smoke result$' "$WORKFLOW" | cut -d: -f1)"
 metadata_line="$(grep -n '^      - name: Update metadata in config file$' "$WORKFLOW" | cut -d: -f1)"
-((deploy_line < smoke_line && smoke_line < artifact_line && artifact_line < metadata_line)) ||
-  fail "deploy, smoke, artifact, and metadata steps are not in the required order"
-pass "workflow executes smoke, publishes every result, then gates metadata updates"
+((version_line < deploy_line && deploy_line < smoke_line && smoke_line < artifact_line && artifact_line < metadata_line)) ||
+  fail "image metadata, deploy, smoke, artifact, and metadata steps are not in the required order"
+pass "workflow reads the image version, runs smoke, publishes results, then gates metadata updates"
 
 printf 'All deploy smoke integration tests passed.\n'
