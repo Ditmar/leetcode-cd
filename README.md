@@ -124,8 +124,7 @@ It runs on every push to `master` that changes `apps/**/ppd.json` or `apps/**/pr
 | Secret                                   | Used by                                     | Description                                                                                                     |
 | ---------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `RAILWAY_API_TOKEN`                      | `deploy.yml`, `rollback.yml`                | Railway API token (Railway → Account Settings → Tokens). Required.                                              |
-| `GITHUB_TOKEN` | `deploy.yml`, `promote.yml`, `rollback.yml` | Provided automatically by GitHub: checkout, and branch and PR creation in `promote.yml`. Pushes to `master` use the GitHub App token instead. |
-| `CD_APP_ID` / `CD_APP_PRIVATE_KEY` | `deploy.yml`, `rollback.yml` | Environment secrets of `ppd` and `prod` for the GitHub App that pushes deploy metadata and rollback commits to `master` (see [Decision: how deploy state is kept](#decision-how-deploy-state-is-kept-cd-011)). Required. |
+| `GITHUB_TOKEN` | `deploy.yml`, `promote.yml`, `rollback.yml` | Provided automatically by GitHub: checkout, pushes to `master`, and branch and PR creation in `promote.yml`. |
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | `deploy.yml`, `rollback.yml`                | Optional. Passed to `validate-image.sh` for private Docker Hub repositories and higher rate limits. |
 
 ### 2. GitHub Environments (for approvals)
