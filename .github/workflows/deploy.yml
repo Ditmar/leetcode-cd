@@ -209,7 +209,7 @@ jobs:
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
 
       - name: Read expected SPA version from image metadata
-        if: matrix.app == 'leetcode-spa'
+        if: matrix.app == 'leetcode-spa' && matrix.environment == 'ppd'
         id: spa-image-version
         env:
           CONFIG_FILE: ${{ matrix.config_file }}
@@ -240,9 +240,9 @@ jobs:
           bash scripts/run-smoke-tests-and-record.sh "$CONFIG_FILE" "$RUNNER_TEMP/smoke-result.json"
         env:
           CONFIG_FILE: ${{ matrix.config_file }}
-          SMOKE_TEST_AUTOMATION_TOKEN: ${{ secrets.SMOKE_TEST_AUTOMATION_TOKEN }}
-          SMOKE_DIAGNOSTICS_TOKEN: ${{ secrets.SMOKE_DIAGNOSTICS_TOKEN }}
-          EXPECTED_SPA_VERSION: ${{ steps.spa-image-version.outputs.version }}
+          SMOKE_TEST_AUTOMATION_TOKEN: ${{ matrix.app == 'api-leetcode' && matrix.environment == 'ppd' && secrets.SMOKE_TEST_AUTOMATION_TOKEN || '' }}
+          SMOKE_DIAGNOSTICS_TOKEN: ${{ matrix.app == 'leetcode-spa' && matrix.environment == 'ppd' && secrets.SMOKE_DIAGNOSTICS_TOKEN || '' }}
+          EXPECTED_SPA_VERSION: ${{ matrix.app == 'leetcode-spa' && matrix.environment == 'ppd' && steps.spa-image-version.outputs.version || '' }}
 
       - name: Publish smoke result
         if: always()

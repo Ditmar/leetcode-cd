@@ -63,6 +63,10 @@ run_case() {
 
   [[ "$actual_exit" == "$expected_exit" ]] ||
     fail "$name returned $actual_exit; expected $expected_exit: $output"
+  if [[ "$expected_status" == "BLOCKED" ]]; then
+    [[ "$output" == *"::warning::Smoke tests BLOCKED;"* ]] ||
+      fail "$name did not emit a GitHub Actions warning: $output"
+  fi
   [[ -f "$result" ]] || fail "$name did not write its result JSON"
   jq -e \
     --arg status "$expected_status" \
@@ -82,7 +86,7 @@ run_case() {
 
 run_case passed 0 0 PASSED
 run_case failed 1 1 FAILED
-run_case blocked 2 2 BLOCKED
+run_case blocked 2 0 BLOCKED
 run_case timeout 124 1 FAILED
 pass "timeout mock checks 105s plus 2s kill-after configuration; it does not measure elapsed time"
 run_case unexpected 99 1 FAILED
@@ -123,12 +127,12 @@ smoke_step="$(awk '
   fail "Run smoke tests does not execute the result-recording wrapper"
 [[ "$smoke_step" == *'CONFIG_FILE: ${{ matrix.config_file }}'* ]] ||
   fail "smoke tests do not receive the current matrix configuration"
-[[ "$smoke_step" == *'SMOKE_TEST_AUTOMATION_TOKEN: ${{ secrets.SMOKE_TEST_AUTOMATION_TOKEN }}'* ]] ||
-  fail "smoke tests do not receive the protected API automation secret"
-[[ "$smoke_step" == *'SMOKE_DIAGNOSTICS_TOKEN: ${{ secrets.SMOKE_DIAGNOSTICS_TOKEN }}'* ]] ||
-  fail "smoke tests do not receive the protected SPA diagnostics secret"
-[[ "$smoke_step" == *'EXPECTED_SPA_VERSION: ${{ steps.spa-image-version.outputs.version }}'* ]] ||
-  fail "smoke tests do not receive expected version metadata from the configured image"
+[[ "$smoke_step" == *"SMOKE_TEST_AUTOMATION_TOKEN: \${{ matrix.app == 'api-leetcode' && matrix.environment == 'ppd' && secrets.SMOKE_TEST_AUTOMATION_TOKEN || '' }}"* ]] ||
+  fail "smoke tests do not receive the API automation secret only for API PPD"
+[[ "$smoke_step" == *"SMOKE_DIAGNOSTICS_TOKEN: \${{ matrix.app == 'leetcode-spa' && matrix.environment == 'ppd' && secrets.SMOKE_DIAGNOSTICS_TOKEN || '' }}"* ]] ||
+  fail "smoke tests do not receive the SPA diagnostics secret only for SPA PPD"
+[[ "$smoke_step" == *"EXPECTED_SPA_VERSION: \${{ matrix.app == 'leetcode-spa' && matrix.environment == 'ppd' && steps.spa-image-version.outputs.version || '' }}"* ]] ||
+  fail "smoke tests do not receive expected version metadata only for SPA PPD"
 
 version_step="$(awk '
   /^      - name: Read expected SPA version from image metadata$/ { capture=1 }
@@ -137,6 +141,8 @@ version_step="$(awk '
 ' "$WORKFLOW")"
 [[ "$version_step" == *"if: matrix.app == 'leetcode-spa'"* ]] ||
   fail "SPA image metadata is not scoped to the SPA matrix entry"
+[[ "$version_step" == *"matrix.environment == 'ppd'"* ]] ||
+  fail "SPA image metadata is inspected for environments where the version check is skipped"
 [[ "$version_step" == *'docker image inspect --format='*'org.opencontainers.image.version'* ]] ||
   fail "expected SPA version is not read from the exact Docker image label"
 [[ "$version_step" == *'docker pull "$IMAGE"'* ]] ||

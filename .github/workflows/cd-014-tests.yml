@@ -1,0 +1,60 @@
+name: CD-014 tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  cd-014:
+    name: CD-014 smoke and promotion tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Ensure jq is available
+        shell: bash
+        run: |
+          if ! command -v jq >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends jq
+          fi
+
+      - name: Check bash syntax
+        shell: bash
+        run: |
+          bash -n scripts/smoke-tests.sh
+          bash -n scripts/run-smoke-tests-and-record.sh
+          bash -n scripts/check-ppd-smoke-for-promotion.sh
+          bash -n scripts/write-smoke-result.sh
+          bash -n scripts/verify-smoke-result.sh
+          bash -n tests/test-cd014.sh
+          bash -n tests/test-deploy-smoke.sh
+          bash -n tests/test-promote-smoke.sh
+          bash -n tests/test-smoke-result.sh
+          bash -n tests/test-verify-smoke-result.sh
+
+      - name: Run CD-014 smoke tests
+        shell: bash
+        run: bash tests/test-cd014.sh
+
+      - name: Run smoke-result tests
+        shell: bash
+        run: bash tests/test-smoke-result.sh
+
+      - name: Run smoke-result verification tests
+        shell: bash
+        run: bash tests/test-verify-smoke-result.sh
+
+      - name: Run deploy-smoke integration tests
+        shell: bash
+        run: bash tests/test-deploy-smoke.sh
+
+      - name: Run promotion-smoke integration tests
+        shell: bash
+        run: bash tests/test-promote-smoke.sh

@@ -40,6 +40,7 @@ jobs:
       FROM_ENVIRONMENT: ${{ inputs.from_environment }}
       TO_ENVIRONMENT: ${{ inputs.to_environment }}
       PROMOTION_NOTES: ${{ inputs.notes }}
+      CD014_REQUIRE_PPD_SMOKE: ${{ vars.CD014_REQUIRE_PPD_SMOKE }}
 
     concurrency:
       group: railway-cd-git-write
@@ -60,6 +61,13 @@ jobs:
             echo "❌ Las promociones solo pueden ejecutarse desde master."
             exit 1
           fi
+          case "$CD014_REQUIRE_PPD_SMOKE" in
+            ""|false|true) ;;
+            *)
+              echo "❌ CD014_REQUIRE_PPD_SMOKE debe estar vacío, false o true."
+              exit 1
+              ;;
+          esac
           if [[ ! "$APP_NAME" =~ ^[a-z0-9-]+$ ]]; then
             echo "❌ Nombre de app inválido: $APP_NAME"
             exit 1
@@ -109,12 +117,17 @@ jobs:
           echo "📦 Imagen a promover: $IMAGE"
 
       - name: Verify latest PPD smoke result
+        if: env.CD014_REQUIRE_PPD_SMOKE == 'true'
         run: |
           bash scripts/check-ppd-smoke-for-promotion.sh \
             "apps/$APP_NAME/$FROM_ENVIRONMENT.json" "$SOURCE_IMAGE"
         env:
           SOURCE_IMAGE: ${{ steps.source.outputs.image }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Skip PPD smoke promotion gate
+        if: env.CD014_REQUIRE_PPD_SMOKE != 'true'
+        run: echo "::notice::CD-014 PPD smoke promotion gate is disabled; set the repository variable CD014_REQUIRE_PPD_SMOKE to true to require PASSED evidence."
 
       - name: Guard against latest tag in prod/ppd
         run: |

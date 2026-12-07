@@ -332,6 +332,8 @@ expect_exit "SPA pages and matching image version pass" 0 \
 output="$LAST_FAILURE_OUTPUT"
 [[ "$output" == *"PASS: GET /"* && "$output" == *"PASS: GET /problems"* ]] ||
   fail "SPA page checks did not run"
+grep -q '^GET sysinfo ' "$WORK/calls.log" ||
+  fail "SPA PPD smoke did not request /sysinfo"
 pass "SPA page content and exact image version are verified"
 
 expect_exit "SPA package-version mismatch fails" 1 \
@@ -362,9 +364,13 @@ expect_exit "invalid SPA packageVersion format fails" 1 \
 expect_exit "empty SPA packageVersion fails" 1 \
   "GET /sysinfo: packageVersion is missing or invalid" run_smoke \
   apps/leetcode-spa/ppd.json sysinfo_empty_version
-expect_exit "production sysinfo 404 is blocked" 2 \
-  "BLOCKED: SPA version is hidden in production (/sysinfo returned HTTP 404)" \
-  run_smoke apps/leetcode-spa/prod.json sysinfo_unavailable
+expect_exit "SPA production passes read-only page checks without optional diagnostics" 0 \
+  "PASS: SPA version check is PPD-only; production smoke remains read-only" \
+  run_smoke apps/leetcode-spa/prod.json sysinfo_unavailable "" "" ""
+if grep -q '^GET sysinfo ' "$WORK/calls.log"; then
+  fail "SPA production smoke requested /sysinfo"
+fi
+pass "SPA production skips /sysinfo, diagnostics tokens, and image-version comparison"
 expect_exit "SPA sysinfo HTTP 500 fails" 1 \
   "GET /sysinfo: expected HTTP 200, received HTTP 500" \
   run_smoke apps/leetcode-spa/ppd.json sysinfo_500

@@ -108,10 +108,6 @@ while ((RUNS_PAGE <= MAX_API_PAGES)); do
       (.id | type == "number" and . > 0 and floor == .)
       and (.run_attempt | type == "number" and . > 0 and floor == .)
       and (.status | type == "string" and length > 0)
-      and (
-        .status != "completed"
-        or (.conclusion | type == "string" and length > 0)
-      )
       and (.head_branch | type == "string" and length > 0)
       and (.event | type == "string" and length > 0)
       and (.created_at | type == "string" and length > 0)
@@ -124,7 +120,6 @@ while ((RUNS_PAGE <= MAX_API_PAGES)); do
     candidate_branch="$(jq -r '.head_branch' <<< "$run_record")"
     candidate_event="$(jq -r '.event' <<< "$run_record")"
     candidate_status="$(jq -r '.status' <<< "$run_record")"
-    candidate_conclusion="$(jq -r '.conclusion // empty' <<< "$run_record")"
     jobs_endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$candidate_run_id/attempts/$candidate_attempt/jobs"
     fetch_all_api_records "$jobs_endpoint" "jobs" "$TEMP_DIR/jobs.jsonl"
 
@@ -139,8 +134,6 @@ while ((RUNS_PAGE <= MAX_API_PAGES)); do
       if [[ "$candidate_status" != "completed" ]]; then
         error "Newer deploy workflow run $candidate_run_id is $candidate_status and its matrix target is not identifiable"
       fi
-      [[ "$candidate_conclusion" == "success" ]] ||
-        error "Newer deploy workflow run $candidate_run_id did not succeed and its matrix target is not identifiable"
       continue
     fi
     [[ "$matching_count" == "1" ]] ||

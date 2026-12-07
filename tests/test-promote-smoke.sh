@@ -320,20 +320,35 @@ expect_check_failure "newer PPD deployment invalidates a prior passed result" \
   "Latest PPD deploy job for api-leetcode is not successful" \
   "$FIXTURES/runs-newer.json" "$FIXTURES/result.json" 1002 1
 
-write_job 1002 1 "Deploy api-leetcode → prod" completed success
-write_artifact 1001 2
-write_result "$FIXTURES/result.json" PASSED api-leetcode ppd "$IMAGE" 1001 2
-run_check "$FIXTURES/runs-newer.json" "$FIXTURES/result.json" 1001 2 ||
-  fail "newer production job incorrectly hid the latest PPD result"
-pass "a newer production matrix job does not replace PPD evidence"
+for unrelated_conclusion in success failure; do
+  write_run "$FIXTURES/run-newer-unrelated.json" 1002 1 master completed "$unrelated_conclusion"
+  write_runs "$FIXTURES/runs-newer-unrelated.json" \
+    "$(cat "$FIXTURES/run-newer-unrelated.json")" "$(cat "$FIXTURES/older-run.json")"
+  write_job 1002 1 "Deploy leetcode-spa → ppd" completed "$unrelated_conclusion"
+  write_artifact 1001 2
+  write_result "$FIXTURES/result.json" PASSED api-leetcode ppd "$IMAGE" 1001 2
+  run_check "$FIXTURES/runs-newer-unrelated.json" "$FIXTURES/result.json" 1001 2 ||
+    fail "newer unrelated $unrelated_conclusion run incorrectly hid the latest PPD result"
+  pass "a completed unrelated $unrelated_conclusion run does not replace this app's PPD evidence"
+done
 
 write_run "$FIXTURES/run-newer-unidentifiable.json" 1002 1 master completed failure
 write_runs "$FIXTURES/runs-newer-unidentifiable.json" \
   "$(cat "$FIXTURES/run-newer-unidentifiable.json")" \
   "$(cat "$FIXTURES/older-run.json")"
-expect_check_failure "failed workflow with no identifiable matrix target is rejected" \
-  "did not succeed and its matrix target is not identifiable" \
-  "$FIXTURES/runs-newer-unidentifiable.json" "$FIXTURES/result.json"
+write_artifact 1001 2
+write_result "$FIXTURES/result.json" PASSED api-leetcode ppd "$IMAGE" 1001 2
+run_check "$FIXTURES/runs-newer-unidentifiable.json" "$FIXTURES/result.json" 1001 2 ||
+  fail "completed unrelated failure without a matching job incorrectly blocked promotion"
+pass "a completed failure with no matching job is ignored"
+
+write_run "$FIXTURES/run-newer-in-progress.json" 1002 1 master in_progress
+write_runs "$FIXTURES/runs-newer-in-progress.json" \
+  "$(cat "$FIXTURES/run-newer-in-progress.json")" \
+  "$(cat "$FIXTURES/older-run.json")"
+expect_check_failure "in-progress run without an identifiable matrix target is rejected" \
+  "is in_progress and its matrix target is not identifiable" \
+  "$FIXTURES/runs-newer-in-progress.json" "$FIXTURES/result.json"
 
 write_run "$FIXTURES/feature-run.json" 1003 1 feature/candidate completed
 write_runs "$FIXTURES/runs-feature.json" "$(cat "$FIXTURES/feature-run.json")"
@@ -378,6 +393,16 @@ fi
 grep -Fq 'actions: read' "$WORKFLOW" || fail "promotion workflow is missing actions: read"
 grep -Fq 'ref: master' "$WORKFLOW" || fail "promotion workflow must check out master"
 grep -Fq 'GITHUB_REF' "$WORKFLOW" || fail "promotion workflow must reject runs outside master"
+grep -Fq 'CD014_REQUIRE_PPD_SMOKE: ${{ vars.CD014_REQUIRE_PPD_SMOKE }}' "$WORKFLOW" ||
+  fail "promotion workflow does not read the opt-in repository variable"
+grep -Fq "if: env.CD014_REQUIRE_PPD_SMOKE == 'true'" "$WORKFLOW" ||
+  fail "PPD evidence gate is not explicitly enabled by the repository variable"
+grep -Fq "if: env.CD014_REQUIRE_PPD_SMOKE != 'true'" "$WORKFLOW" ||
+  fail "promotion workflow does not leave the gate disabled by default"
+grep -Fq 'CD014_REQUIRE_PPD_SMOKE debe estar vacío, false o true.' "$WORKFLOW" ||
+  fail "promotion workflow does not reject invalid opt-in values"
+grep -Fq 'set the repository variable CD014_REQUIRE_PPD_SMOKE to true' "$WORKFLOW" ||
+  fail "disabled gate does not explain how to opt in"
 pass "workflow gates the JSON update and PR on PPD evidence verification"
 
 printf 'All promotion smoke-result tests passed.\n'

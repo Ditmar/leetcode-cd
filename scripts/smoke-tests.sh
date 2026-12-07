@@ -319,6 +319,11 @@ check_spa() {
     error "GET /problems: expected page title was not found"
   pass "GET /problems"
 
+  if [[ "$ENVIRONMENT" == "prod" ]]; then
+    pass "SPA version check is PPD-only; production smoke remains read-only"
+    return 0
+  fi
+
   [[ -n "${SMOKE_DIAGNOSTICS_TOKEN:-}" ]] ||
     blocked "SPA diagnostics automation token is not configured"
   write_curl_header_config "X-Smoke-Diagnostics-Token" "$SMOKE_DIAGNOSTICS_TOKEN" ||

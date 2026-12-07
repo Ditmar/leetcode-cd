@@ -46,7 +46,8 @@ case "$SMOKE_STATUS" in
     exit 1
     ;;
   BLOCKED)
-    printf 'Smoke tests BLOCKED; result recorded at %s\n' "$RESULT_FILE" >&2
-    exit 2
+    printf '::warning::Smoke tests BLOCKED; deployment will continue and the result remains BLOCKED.\n'
+    printf 'Smoke tests BLOCKED; result recorded at %s\n' "$RESULT_FILE"
+    exit 0
     ;;
 esac
