@@ -6,7 +6,7 @@
 
 ## Architecture
 
-See the [architecture overview](https://github.com/Ditmar/leetcode-spa/blob/next/docs/architecture.md) for how the SPA, the API and this deployment repository fit together. The diagram below shows only the deployment flow.
+See the [architecture overview](https://github.com/Ditmar/leetcode-spa/blob/master/docs/architecture.md) for how the SPA, the API and this deployment repository fit together. The diagram below shows only the deployment flow.
 
 ```
 ┌─────────────────────┐   build + push     ┌──────────────────────────┐
