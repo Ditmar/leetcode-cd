@@ -52,7 +52,8 @@ jobs:
       cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v4
+      - id: checkout
+        uses: actions/checkout@v4
         with:
           ref: master
           fetch-depth: 0
@@ -211,6 +212,7 @@ jobs:
           ROLLBACK_TARGET_IMAGE: ${{ steps.target.outputs.image }}
 
       - name: Deploy rollback via deploy script
+        id: deploy
         run: |
           chmod +x scripts/deploy-railway.sh
           ./scripts/deploy-railway.sh "$CURRENT_CONFIG_FILE"
@@ -263,3 +265,38 @@ jobs:
           ROLLBACK_TARGET_IMAGE: ${{ steps.target.outputs.image }}
           TARGET_COMMIT: ${{ steps.resolve-git.outputs.target_commit }}
           TARGET_SUBJECT: ${{ steps.resolve-git.outputs.target_subject }}
+
+      # CD-010: the message goes to the channel of the SLACK_WEBHOOK secret (optional). notify.sh never fails
+      # the job, and `continue-on-error` is a second guard in case the step itself breaks.
+      - name: Notify rollback success
+        if: success()
+        continue-on-error: true
+        run: bash scripts/notify.sh rollback-success
+        env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          OLD_IMAGE: ${{ steps.current.outputs.current_image }}
+          NEW_IMAGE: ${{ steps.target.outputs.image }}
+          REASON: ${{ inputs.reason }}
+
+      # If the job stopped before the checkout finished (for example the checkout itself failed), scripts/notify.sh is not
+      # in the workspace. This step gets it with the default token, so a failed rollback still sends a message.
+      - name: Check out scripts for the failure notification
+        if: failure() && steps.checkout.outcome != 'success'
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
+      - name: Notify rollback failure
+        if: failure()
+        continue-on-error: true
+        run: bash scripts/notify.sh rollback-failure
+        env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          OLD_IMAGE: ${{ steps.current.outputs.current_image }}
+          NEW_IMAGE: ${{ steps.target.outputs.image }}
+          REASON: ${{ inputs.reason }}
+          # Result of the automatic rollback that deploy-railway.sh may run in prod (empty if it did not run).
+          AUTO_ROLLBACK: ${{ steps.deploy.outputs.auto_rollback }}

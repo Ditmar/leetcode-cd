@@ -142,7 +142,8 @@ jobs:
       RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
 
     steps:
-      - uses: actions/checkout@v4
+      - id: checkout
+        uses: actions/checkout@v4
         with:
           ref: master
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -209,6 +210,7 @@ jobs:
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
 
       - name: Deploy to Railway
+        id: deploy
         run: |
           chmod +x scripts/deploy-railway.sh
           ./scripts/deploy-railway.sh "$CONFIG_FILE"
@@ -233,22 +235,42 @@ jobs:
           APP_NAME: ${{ matrix.app }}
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
 
+      # CD-010: the message goes to the channel of the SLACK_WEBHOOK secret (optional). notify.sh never fails
+      # the job, and `continue-on-error` is a second guard in case the step itself breaks.
       - name: Notify deployment success
         if: success()
+        continue-on-error: true
         run: |
           IMAGE=$(jq -r '.image' "$CONFIG_FILE")
           printf '✅ Deployed %s to %s successfully\n' "$IMAGE" "$DEPLOY_ENVIRONMENT"
-          # Aquí podrías agregar notificación a Slack/Teams:
-          # curl -X POST "$SLACK_WEBHOOK" -d '{"text": "..."}'
+          bash scripts/notify.sh deploy-success
         env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
           CONFIG_FILE: ${{ matrix.config_file }}
+          APP_NAME: ${{ matrix.app }}
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
+
+      # If the job stopped before the checkout finished (for example the checkout itself failed), scripts/notify.sh is not
+      # in the workspace. This step gets it with the default token, so a failed deploy still sends a message.
+      - name: Check out scripts for the failure notification
+        if: failure() && steps.checkout.outcome != 'success'
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+            apps
+          fetch-depth: 2
 
       - name: Notify deployment failure
         if: failure()
+        continue-on-error: true
         run: |
           printf '❌ Deployment FAILED for %s in %s\n' "$APP_NAME" "$DEPLOY_ENVIRONMENT"
-          # Aquí agregar alerta a Slack/PagerDuty
+          bash scripts/notify.sh deploy-failure
         env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
+          CONFIG_FILE: ${{ matrix.config_file }}
           APP_NAME: ${{ matrix.app }}
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
+          AUTO_ROLLBACK: ${{ steps.deploy.outputs.auto_rollback }}

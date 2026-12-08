@@ -64,6 +64,7 @@ leetcode-cd/
 ├── scripts/
 │   ├── deploy-railway.sh         ← Updates the image in Railway and triggers the deploy
 │   ├── validate-image.sh         ← Checks that the Docker image exists on Docker Hub
+│   ├── notify.sh                 ← Sends the deploy / rollback message to Slack or Discord
 │   └── promote.sh                ← Prepares a ppd → prod promotion locally
 │
 ├── docs/
@@ -125,6 +126,7 @@ It runs on every push to `master` that changes `apps/**/ppd.json` or `apps/**/pr
 | ---------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `RAILWAY_API_TOKEN`                      | `deploy.yml`, `rollback.yml`                | Railway API token (Railway → Account Settings → Tokens). Required.                                              |
 | `GITHUB_TOKEN` | `deploy.yml`, `promote.yml`, `rollback.yml` | Provided automatically by GitHub: checkout, pushes to `master`, and branch and PR creation in `promote.yml`. |
+| `SLACK_WEBHOOK` | `deploy.yml`, `rollback.yml` | Optional. Incoming webhook URL of the channel that gets the deploy and rollback messages (see [Notifications](#notifications-cd-010)). Without it, nothing is sent and the deploy is not affected. |
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | None today                                  | Read by `validate-image.sh` for private images, but **the workflows do not pass them**. Keep the images public. |
 
 ### 2. GitHub Environments (for approvals)
@@ -345,6 +347,48 @@ To rotate a secret, update it in Railway. You do not need to touch this repo.
 
 ---
 
+## Notifications (CD-010)
+
+`deploy.yml` and `rollback.yml` send a message to a chat channel, so a failed prod deploy does not depend on someone looking at the Actions tab. The script is `scripts/notify.sh`.
+
+| Event              | When                                                  | Message starts with                                        |
+| ------------------ | ----------------------------------------------------- | ---------------------------------------------------------- |
+| `deploy-success`   | The deploy and the metadata commit finished           | `Deploy succeeded: <app> → <env>`                          |
+| `deploy-failure`   | Any step of the deploy job failed                     | `Deploy FAILED: <app> → <env>` (`, auto-rollback triggered` if prod went back to the previous image) |
+| `rollback-success` | The **Rollback Environment** workflow finished        | `Rollback completed: <app> → <env>`                        |
+| `rollback-failure` | The **Rollback Environment** workflow failed          | `Rollback FAILED: <app> → <env>`                           |
+
+Every message has the previous and the new image (when they are known), who started the run, the auto-rollback result (deploy failures) or the reason (rollbacks), and the link to the workflow run. The same information goes to the job summary of the run, with a row that says if the message was `sent`, `skipped` or `failed`.
+
+### How to turn it on
+
+1. Create an incoming webhook in the channel you want.
+   - **Slack:** an incoming webhook URL works as is.
+   - **Discord:** channel settings → Integrations → Webhooks. Copy the URL and add `/slack` at the end of it, so Discord reads the Slack format.
+2. Save the URL as the secret `SLACK_WEBHOOK` (Settings → Secrets and variables → Actions). A repository secret is enough; an environment secret of `ppd` and `prod` also works.
+3. Run **Deploy to Railway** for `ppd` and check the channel.
+
+### How it behaves
+
+- **No secret, no message.** The log says `skipped (no webhook configured)` and the deploy goes on.
+- **A failure message is sent even if the job fails before the checkout** (for example, the checkout itself failed). In that case the failure step first gets `scripts/` with the default token (the deploy also gets `apps/`, to read the image), so `notify.sh` exists. The old image may be missing in that message.
+- **A failed rollback says if the automatic rollback ran.** The rollback workflow runs `deploy-railway.sh`, which can send prod back to the previous image, so the message has the `Auto-rollback:` line when that happened.
+- **A notification never fails a deploy or a rollback.** If the webhook is down, wrong or slow (10 seconds per try, up to 3 tries), the log says what happened and the job keeps its own result.
+- **The URL is a secret.** It is never printed, it does not appear in the process arguments and curl errors are hidden. Only `https://` URLs are accepted.
+- The rollback `reason` is free text. It is cleaned (one line, 300 characters) and escaped, so `<!channel>` does not ping anybody and the job summary table does not break.
+- The message uses plain text, which both Slack and Discord show well. Teams and email are not supported.
+
+Try it on your machine (the message goes to your webhook):
+
+```bash
+NOTIFY_WEBHOOK_URL="<your webhook url>" APP_NAME=api-leetcode DEPLOY_ENVIRONMENT=ppd \
+  NEW_IMAGE=ditmar/api-leetcode:0.2.0 bash scripts/notify.sh deploy-success
+```
+
+Run the tests with `bash tests/test-notify.sh` (no real service is called; the real-curl part uses a local HTTPS server and is skipped without `python3` and `openssl`). The `CD-010 tests` workflow runs them on Pull Requests.
+
+---
+
 ## Test locally without deploying
 
 `deploy-railway.sh` supports a dry run: it reads the file, validates the image and stops before calling Railway. Requires `jq` and `curl`.
@@ -418,6 +462,7 @@ secrets or real calls to Railway or Docker Hub.
 | Image is private and validation is skipped or fails               | The workflows do not pass Docker Hub credentials. Make the image public.              |
 | Promote workflow cannot open the PR                               | Enable "Allow GitHub Actions to create and approve pull requests" (see setup step 3). |
 | Workflow is green but the app is down or still on the old version | The run only requests the deploy. Check the deployment status and logs in Railway.    |
+| No message arrived in the channel                                 | Open the `Notify ...` step of the run. It says `skipped` (no `SLACK_WEBHOOK` secret, or not `https://`) or `failed` with the HTTP code or curl exit code. |
 | Rollback restored the same image                                  | `strategy=git-history` picked the current image. Run it again with `manual-tag`.      |
 
 ## Known limitations
