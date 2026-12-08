@@ -15,7 +15,7 @@ Use this checklist for an API release. Items that do not apply must be marked N/
 - [ ] Deploy the candidate API image to `ppd` before `prod`.
 - [ ] Confirm the Railway Pre-Deploy migration succeeds.
 - [ ] Run API smoke tests and confirm service health in `ppd`.
-- [ ] If the pre-deploy migration fails, do not promote; follow [the migration failure runbook](runbook.md#migration-failure) and verify the previously deployed API remains healthy.
+- [ ] If the pre-deploy migration fails, do not promote; follow [the migration failure runbook](runbook.md#5-what-to-do-if-a-migration-fails) and verify the previously deployed API remains healthy.
 
 ## Production
 

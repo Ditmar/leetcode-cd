@@ -28,7 +28,7 @@ Railway's documented behavior means a failed pre-deploy should block the new dep
 1. Review the migration for expand-then-contract compatibility and test it against a copy of production data.
 2. Confirm a recent, usable database backup and coordinate any manual pre-release snapshot with the database owner.
 3. Deploy the API image to `ppd`. Confirm the Railway Pre-Deploy migration succeeded, then run the API smoke tests and check service health.
-4. If the migration or deployment fails, follow the [migration failure runbook](runbook.md#migration-failure). Do not promote the image to production.
+4. If the migration or deployment fails, follow the [migration failure runbook](runbook.md#5-what-to-do-if-a-migration-fails). Do not promote the image to production.
 5. Promote the same tested image from `ppd` to `prod` only after review and approval. Repeat the migration and health checks there.
 6. Deliver destructive contract changes only in a later release, after confirming no running application version uses the old schema.
 
