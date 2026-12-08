@@ -393,7 +393,7 @@ else
   fail "Expected continue-on-error: true on the three notification steps of each workflow"
 fi
 
-# A failure before the checkout (for example the GitHub App token) leaves no scripts/notify.sh in the workspace.
+# A failure before the checkout (for example the checkout itself failed) leaves no scripts/notify.sh in the workspace.
 # Both workflows need an id on the main checkout and a fallback checkout that runs only in that case,
 # placed before the failure message.
 for wf in deploy rollback; do

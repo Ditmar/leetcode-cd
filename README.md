@@ -2,6 +2,8 @@
 
 > **Core principle:** the desired state lives in this repo. A merge to `master` that changes `apps/<app>/ppd.json` or `apps/<app>/prod.json` **is** a deployment.
 
+> **Deploying or handling an incident?** Read the [runbook](docs/runbook.md): deploy, roll back, read logs, rotate secrets and who to call.
+
 ---
 
 ## Architecture
@@ -65,6 +67,9 @@ leetcode-cd/
 │   ├── notify.sh                 ← Sends the deploy / rollback message to Slack or Discord
 │   └── promote.sh                ← Prepares a ppd → prod promotion locally
 │
+├── docs/
+│   └── runbook.md                ← Runbook for deploys and incidents
+│
 ├── .github/
 │   └── workflows/
 │       ├── deploy.yml            ← Runs when ppd.json / prod.json change on master
@@ -120,8 +125,7 @@ It runs on every push to `master` that changes `apps/**/ppd.json` or `apps/**/pr
 | Secret                                   | Used by                                     | Description                                                                                                     |
 | ---------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `RAILWAY_API_TOKEN`                      | `deploy.yml`, `rollback.yml`                | Railway API token (Railway → Account Settings → Tokens). Required.                                              |
-| `GITHUB_TOKEN` | `deploy.yml`, `promote.yml`, `rollback.yml` | Provided automatically by GitHub: checkout, and branch and PR creation in `promote.yml`. Pushes to `master` use the GitHub App token instead. |
-| `CD_APP_ID` / `CD_APP_PRIVATE_KEY` | `deploy.yml`, `rollback.yml` | Environment secrets of `ppd` and `prod` for the GitHub App that pushes deploy metadata and rollback commits to `master` (see [Decision: how deploy state is kept](#decision-how-deploy-state-is-kept-cd-011)). Required. |
+| `GITHUB_TOKEN` | `deploy.yml`, `promote.yml`, `rollback.yml` | Provided automatically by GitHub: checkout, pushes to `master`, and branch and PR creation in `promote.yml`. |
 | `SLACK_WEBHOOK` | `deploy.yml`, `rollback.yml` | Optional. Incoming webhook URL of the channel that gets the deploy and rollback messages (see [Notifications](#notifications-cd-010)). Without it, nothing is sent and the deploy is not affected. |
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | None today                                  | Read by `validate-image.sh` for private images, but **the workflows do not pass them**. Keep the images public. |
 
@@ -287,9 +291,9 @@ gh pr create --base master
 The workflow validates the target image, updates the JSON, requests the deploy to Railway and **commits straight to `master`** (no PR). As with any deploy, [verify it in Railway](#how-do-i-verify-a-deployment).
 
 - `manual-tag` keeps the current image name and swaps only the tag.
-- `git-history` takes the second most recent commit that touched the file. Deploy metadata commits also touch it, so it may pick the image that is already running. Read the "Rollback plan" step before relying on it.
+- `git-history` looks in the history of the file for the newest image that is different from the one running now, in the same Docker repository. It skips an image that an earlier rollback already went away from (`scripts/find-previous-image.sh`). It can still pick a version that was never healthy, so read the "Show rollback plan" step before relying on it.
 
-The rollback commit is pushed with `scripts/git-push-with-retry.sh`. The push uses the GitHub App token (see the CD-011 decision below) and the commit message ends with `[skip ci]`, so it does not trigger `deploy.yml` again. If the push fails, Railway already runs the rollback image but `master` still shows the old one: fix the JSON with a PR (manual option below).
+The rollback commit is pushed with `scripts/git-push-with-retry.sh`. The push uses the `GITHUB_TOKEN` and the commit message ends with `[skip ci]`, so it does not trigger `deploy.yml` again. If the push fails, Railway already runs the rollback image but `master` still shows the old one: fix the JSON with a PR (manual option below).
 
 ### Manual option: through git and a PR
 
@@ -318,19 +322,7 @@ Note: GitHub keeps only one **pending** run per concurrency group. If a third ru
 
 ### Decision: how deploy state is kept (CD-011)
 
-Options considered: (a) a ruleset that lets only the bot push metadata commits, (b) a separate state branch, (c) a PR for every change.
-
-**Decision: (a).** The JSON files on `master` stay the single source of truth, `deploy.yml` keeps working as it is, and rollback stays fast. (b) would move the state away from the files `deploy.yml` reads, and (c) would turn every deploy and every rollback into a PR that someone must merge.
-
-Repository configuration (done by a repository admin):
-
-- Ruleset on `master`: require a pull request with at least one approval, require status checks, block force pushes and deletions.
-- Bypass list: only a dedicated GitHub App created for deploy state commits. No user or team bypass, and **not** GitHub Actions / the `GITHUB_TOKEN`: any workflow on any branch can get a `GITHUB_TOKEN` with `contents: write`, so a bypass for it would let a new workflow without `environment:` run `git push origin HEAD:master` and skip the PR.
-- The App's ID and private key are stored only as **environment secrets** of `ppd` and `prod`, never as repository secrets, with the names `CD_APP_ID` and `CD_APP_PRIVATE_KEY`. The App needs `Contents: Read and write` and must be installed on this repository.
-- Environments `ppd` and `prod`: required reviewers and deployment branches limited to `master`. Only jobs that declare one of these environments and run from `master` can read the App key and get a token with bypass. A workflow on another branch, or a job without `environment:`, cannot.
-- The `deploy` job in `deploy.yml` and the `rollback` job in `rollback.yml` generate a token from that App with `actions/create-github-app-token` and use it in `actions/checkout`, so their pushes to `master` use the App token instead of the `GITHUB_TOKEN`. Pushes made with an App token do trigger workflows, so both commits end with `[skip ci]` (deploy metadata and rollback state).
-- In both workflows the `GITHUB_TOKEN` only has `contents: read`, and the App token is requested with `permission-contents: write` only.
-- Until the admin creates the App and the two secrets, the token step fails and these two jobs stop before deploying.
+The JSON files on `master` are the single source of truth. `deploy.yml` and `rollback.yml` push their state commits directly to `master` with the `GITHUB_TOKEN` (`contents: write`). A branch protection or ruleset on `master` that blocks that push will make these workflows fail after Railway has already been updated.
 
 ---
 
@@ -379,7 +371,7 @@ Every message has the previous and the new image (when they are known), who star
 ### How it behaves
 
 - **No secret, no message.** The log says `skipped (no webhook configured)` and the deploy goes on.
-- **A failure message is sent even if the job fails before the checkout** (for example, a missing or expired `CD_APP_PRIVATE_KEY`). In that case the failure step first gets `scripts/` with the default token (the deploy also gets `apps/`, to read the image), so `notify.sh` exists. The old image may be missing in that message.
+- **A failure message is sent even if the job fails before the checkout** (for example, the checkout itself failed). In that case the failure step first gets `scripts/` with the default token (the deploy also gets `apps/`, to read the image), so `notify.sh` exists. The old image may be missing in that message.
 - **A failed rollback says if the automatic rollback ran.** The rollback workflow runs `deploy-railway.sh`, which can send prod back to the previous image, so the message has the `Auto-rollback:` line when that happened.
 - **A notification never fails a deploy or a rollback.** If the webhook is down, wrong or slow (10 seconds per try, up to 3 tries), the log says what happened and the job keeps its own result.
 - **The URL is a secret.** It is never printed, it does not appear in the process arguments and curl errors are hidden. Only `https://` URLs are accepted.
