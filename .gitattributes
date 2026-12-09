@@ -1,0 +1,9 @@
+# Execution infrastructure
+.gitattributes text eol=lf
+infra/**/*.sh text eol=lf
+infra/**/*.yml text eol=lf
+infra/**/*.yaml text eol=lf
+infra/**/*.env.example text eol=lf
+infra/**/*.md text eol=lf
+apps/worker/*.example.env text eol=lf
+apps/api-leetcode/*.example.env text eol=lf

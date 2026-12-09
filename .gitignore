@@ -14,3 +14,11 @@
 .DS_Store
 Thumbs.db
 .claude
+
+# Configuración de Piston
+!infra/piston/.env.example
+infra/piston/.env
+
+# Configuración de RabbitMQ
+!infra/rabbitmq/.env.example
+infra/rabbitmq/.env
