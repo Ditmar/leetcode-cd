@@ -1,7 +1,7 @@
 name: Promote Between Environments
 
 # Disparo manual para promover la imagen de un ambiente al siguiente.
-# La cadena es: ppd → prod
+# La cadena es: dev → ppd → prod
 # Este workflow SOLO actualiza el JSON y abre un PR.
 # El despliegue real ocurre cuando el PR se aprueba y se mergea (via deploy.yml).
 on:
@@ -15,12 +15,12 @@ on:
         description: "Ambiente origen"
         required: true
         type: choice
-        options: [ppd]
+        options: [dev, ppd]
       to_environment:
         description: "Ambiente destino"
         required: true
         type: choice
-        options: [prod]
+        options: [ppd, prod]
       notes:
         description: "Notas opcionales para el PR (ej: fix para bug #123)"
         required: false
@@ -66,9 +66,12 @@ jobs:
 
           FROM="$FROM_ENVIRONMENT"
           TO="$TO_ENVIRONMENT"
-          EXPECTED=""
-          if [[ "$FROM" == "ppd" ]]; then
-            EXPECTED="prod"
+
+          source scripts/environment-policy.sh
+
+          if ! EXPECTED="$(next_promotion_environment "$FROM")"; then
+            echo "❌ Ambiente origen inválido: $FROM"
+            exit 1
           fi
 
           if [[ "$TO" != "$EXPECTED" ]]; then
@@ -100,17 +103,11 @@ jobs:
 
           echo "📦 Imagen a promover: $IMAGE"
 
-      - name: Guard against latest tag in prod/ppd
+      - name: Validate image for target environment
         run: |
-          TAG="$SOURCE_TAG"
-          TO="$TO_ENVIRONMENT"
-
-          if [[ "$TAG" == "latest" && ("$TO" == "ppd" || "$TO" == "prod") ]]; then
-            echo "❌ Tag 'latest' no permitido en $TO"
-            exit 1
-          fi
+          bash scripts/validate-pr-image.sh --format-only "$TO_ENVIRONMENT" "$SOURCE_IMAGE"
         env:
-          SOURCE_TAG: ${{ steps.source.outputs.tag }}
+          SOURCE_IMAGE: ${{ steps.source.outputs.image }}
 
       - name: Check for existing promotion PR
         id: check-pr

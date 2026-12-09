@@ -1137,6 +1137,108 @@ fi
 assert_file_unchanged "$c20/cfg.json" "$c20/cfg.orig" "SKIPPED deployment leaves JSON metadata untouched"
 assert_contains "$(cat "$c20/summary.md")" "SKIPPED (SKIPPED)" "SKIPPED summary records auto-rollback skipped"
 
+
+# =============================================================================
+# CD-016: Development environment deployment
+# =============================================================================
+cdev=$(run_case "cd016_dev_deployment")
+
+write_sample_config "$cdev/cfg.json" \
+  "https://api-dev.example.com/health" "true" "dev"
+
+cp "$cdev/cfg.json" "$cdev/cfg.orig"
+
+: > "$cdev/args.log"
+: > "$cdev/auth.log"
+: > "$cdev/health.log"
+: > "$cdev/summary.md"
+
+# Verify DEV dry run without Railway API calls.
+out=$(
+  PATH="$cdev/bin:$PATH" \
+  MOCK_ARGS_LOG="$cdev/args.log" \
+  MOCK_AUTH_LOG="$cdev/auth.log" \
+  MOCK_HEALTH_LOG="$cdev/health.log" \
+  RAILWAY_API_TOKEN="test-token" \
+  SKIP_IMAGE_VALIDATION="true" \
+  DRY_RUN="true" \
+  bash "$SCRIPT" "$cdev/cfg.json" 2>&1
+)
+rc=$?
+
+if [[ "$rc" -eq 0 ]]; then
+  pass "CD-016: DEV dry run succeeds"
+else
+  fail "CD-016: DEV dry run failed (exit=$rc, output=$out)"
+fi
+
+assert_contains "$out" \
+  "Simulación completada" \
+  "CD-016: DEV simulation completes"
+
+assert_file_unchanged \
+  "$cdev/cfg.json" "$cdev/cfg.orig" \
+  "CD-016: DEV dry run preserves configuration"
+
+if [[ ! -s "$cdev/args.log" ]]; then
+  pass "CD-016: DEV dry run makes no Railway API calls"
+else
+  fail "CD-016: DEV dry run unexpectedly invokes curl"
+fi
+
+# Verify successful DEV deployment using mocked Railway responses.
+cp "$c5/deployments.jsonl" "$cdev/deployments.jsonl"
+
+out=$(
+  PATH="$cdev/bin:$PATH" \
+  MOCK_ARGS_LOG="$cdev/args.log" \
+  MOCK_AUTH_LOG="$cdev/auth.log" \
+  MOCK_HEALTH_LOG="$cdev/health.log" \
+  MOCK_POLL_COUNTER="$cdev/poll.count" \
+  MOCK_DEPLOYMENTS_FILE="$cdev/deployments.jsonl" \
+  RAILWAY_API_TOKEN="test-token" \
+  SKIP_IMAGE_VALIDATION="true" \
+  DRY_RUN="false" \
+  DEPLOY_TIMEOUT_SECONDS="30" \
+  DEPLOY_POLL_INTERVAL="0" \
+  HEALTH_CHECK_RETRY_DELAY="0" \
+  GITHUB_ACTOR="cd016-tester" \
+  GITHUB_SHA="abcdef1234567890" \
+  GITHUB_STEP_SUMMARY="$cdev/summary.md" \
+  bash "$SCRIPT" "$cdev/cfg.json" 2>&1
+)
+rc=$?
+
+if [[ "$rc" -eq 0 ]]; then
+  pass "CD-016: DEV deployment succeeds"
+else
+  fail "CD-016: DEV deployment failed (exit=$rc, output=$out)"
+fi
+
+assert_contains "$(cat "$cdev/health.log")" \
+  "https://api-dev.example.com/health" \
+  "CD-016: DEV uses its configured health URL"
+
+assert_contains "$(cat "$cdev/summary.md")" \
+  "PASSED" \
+  "CD-016: DEV health check passes"
+
+if jq -e '
+  .environment == "dev" and
+  .railwayEnvironment == "dev" and
+  .deployedBy == "cd016-tester" and
+  .commitSha == "abcdef1"
+' "$cdev/cfg.json" >/dev/null; then
+  pass "CD-016: DEV metadata is updated correctly"
+else
+  fail "CD-016: DEV metadata is incorrect"
+fi
+
+assert_not_contains "$(cat "$cdev/summary.md")" \
+  "Auto-Rollback" \
+  "CD-016: DEV does not use production auto-rollback"
+
+
 # =============================================================================
 # Resumen
 # =============================================================================
