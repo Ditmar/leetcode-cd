@@ -52,7 +52,8 @@ echo "Checking local Piston API..."
 
 healthy=false
 
-for attempt in {1..15}; do
+for ((attempt = 1; attempt <= 15; attempt++)); do
+  echo "Checking Piston API (attempt $attempt/15)..."
   if curl --fail --silent --show-error \
     --max-time 3 \
     http://127.0.0.1:2000/api/v2/runtimes \
