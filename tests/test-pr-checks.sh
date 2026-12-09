@@ -360,3 +360,48 @@ fi
 pass "missing image-verification tool fails closed"
 
 printf 'All CD-009 tests passed.\n'
+
+# ── CD-016: Environment promotion tests ──────────────────────
+
+new_case
+run_in_case bash -c '
+  source scripts/environment-policy.sh
+  [[ "$(next_promotion_environment dev)" == "ppd" ]] &&
+  [[ "$(next_promotion_environment ppd)" == "prod" ]] &&
+  ! next_promotion_environment prod &&
+  ! next_promotion_environment invalid
+' || fail "invalid environment promotion policy"
+
+pass "CD-016: promotion chain dev -> ppd -> prod"
+
+new_case
+expect_failure "CD-016: direct dev to prod promotion is rejected" \
+  run_in_case bash scripts/promote.sh api-leetcode dev prod
+
+expect_failure "CD-016: reverse promotion is rejected" \
+  run_in_case bash scripts/promote.sh api-leetcode prod ppd
+
+new_case
+cp "$CASE_DIR/apps/api-leetcode/ppd.json" \
+   "$CASE_DIR/apps/api-leetcode/dev.json"
+
+edit_json apps/api-leetcode/dev.json \
+  '.environment = "dev" | .railwayEnvironment = "dev" | .image = "ditmar/api-leetcode:1.2.3"'
+
+run_in_case env AUTO_CONFIRM=true \
+  bash scripts/promote.sh api-leetcode dev ppd ||
+  fail "CD-016: dev to ppd promotion failed"
+
+[[ "$(jq -r '.image' "$CASE_DIR/apps/api-leetcode/ppd.json")" == "ditmar/api-leetcode:1.2.3" ]] ||
+  fail "CD-016: ppd image was not updated"
+
+pass "CD-016: dev to ppd promotion updates target image"
+
+edit_json apps/api-leetcode/dev.json \
+  '.image = "ditmar/api-leetcode:1.2.4-beta.1"'
+
+expect_failure "CD-016: incompatible prerelease promotion is rejected" \
+  run_in_case env AUTO_CONFIRM=true \
+  bash scripts/promote.sh api-leetcode dev ppd
+
+printf 'All CD-016 promotion tests passed.\n'

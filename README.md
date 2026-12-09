@@ -40,7 +40,11 @@ See the [architecture overview](https://github.com/Ditmar/leetcode-spa/blob/mast
 
 ### Environments and their purpose
 
-Only two environments exist. The main branch is **`master`**.
+Currently, `ppd` and `prod` are provisioned. CD-016 proposes adding `dev` for isolated development and testing. The main branch is **`master`**.
+
+The proposed promotion chain is `dev → ppd → prod`.
+
+The `dev` environment requires its own database and application variables, without production data or credentials. Railway provisioning, cost verification and CD-008 integration remain pending.
 
 | Environment | Purpose                                                 | Typical tags        | How it gets a new version                         |
 | ----------- | ------------------------------------------------------- | ------------------- | ------------------------------------------------- |
@@ -66,14 +70,14 @@ leetcode-cd/
 ├── scripts/
 │   ├── deploy-railway.sh         ← Updates the image in Railway and triggers the deploy
 │   ├── validate-image.sh         ← Checks that the Docker image exists on Docker Hub
-│   └── promote.sh                ← Prepares a ppd → prod promotion locally
+│   └── promote.sh                ← Prepares dev → ppd → prod promotions locally
 │
 ├── docs/
 │   └── runbook.md                ← Runbook for deploys and incidents
 │
 ├── .github/
 │   └── workflows/
-│       ├── deploy.yml            ← Runs when ppd.json / prod.json change on master
+│       ├── deploy.yml            ← Runs when dev.json / ppd.json / prod.json change on master
 │       ├── promote.yml           ← Manual workflow that opens a promotion PR
 │       └── rollback.yml          ← Manual rollback (commits directly to master)
 │
@@ -108,7 +112,7 @@ The app repositories do **not** update this repo automatically (planned, ticket 
 
 ### What `deploy.yml` does
 
-It runs on every push to `master` that changes `apps/**/ppd.json` or `apps/**/prod.json`, or manually from the Actions tab. For each changed file it:
+It runs on every push to `master` that changes `apps/**/dev.json`, `apps/**/ppd.json`, or `apps/**/prod.json`, or manually from the Actions tab. DEV deployments require a provisioned Railway environment and valid deployment configuration.
 
 1. Waits for approval if the GitHub Environment (`ppd` / `prod`) requires it.
 2. Validates that the Docker image exists (`scripts/validate-image.sh`).
@@ -133,6 +137,7 @@ It runs on every push to `master` that changes `apps/**/ppd.json` or `apps/**/pr
 
 In the repo → Settings → Environments:
 
+- Create `dev`: no required reviewers. Provisioning is pending.
 - Create `ppd`: add required reviewers.
 - Create `prod`: add required reviewers (and a wait timer if you want one).
 
@@ -227,7 +232,12 @@ A green **Deploy to Railway** run only means Railway accepted the deploy request
 
 ## How do I promote between environments?
 
-The only valid promotion is `ppd → prod`.
+The supported promotion chain is `dev → ppd → prod`.
+
+- `dev → ppd`: promotes a validated development image to pre-production.
+- `ppd → prod`: promotes a validated pre-production image to production.
+
+DEV promotion requires a provisioned development environment and a valid `dev.json` configuration.
 
 ### Via GitHub Actions (recommended)
 
@@ -257,7 +267,7 @@ gh pr create --base master
 
 **Restrictions (script and workflow):**
 
-- Only `ppd → prod` is allowed. Environment jumps are rejected.
+- Only `dev → ppd` and `ppd → prod` are allowed. Environment jumps and reverse promotions are rejected.
 - The `latest` tag is blocked.
 
 **Differences between the two:**
@@ -281,12 +291,14 @@ gh pr create --base master
    | Input         | Value                                                            |
    | ------------- | ---------------------------------------------------------------- |
    | `app`         | `api-leetcode` or `leetcode-spa`                                 |
-   | `environment` | `ppd` or `prod`                                                  |
+   | `environment` | `dev`, `ppd` or `prod`                                           |
    | `strategy`    | `manual-tag` (recommended) or `git-history`                      |
    | `target_tag`  | Tag to restore, e.g. `0.1.0` (only for `manual-tag`)             |
    | `reason`      | Why you roll back (required; saved in the commit and in `notes`) |
 
 3. For `ppd` / `prod` the job waits for the environment approval, if configured.
+
+DEV rollback does not require environment approval once the GitHub Environment is configured without required reviewers.
 
 The workflow validates the target image, updates the JSON, requests the deploy to Railway and **commits straight to `master`** (no PR). As with any deploy, [verify it in Railway](#how-do-i-verify-a-deployment).
 
@@ -428,6 +440,8 @@ secrets or real calls to Railway or Docker Hub.
 - `rollback.yml` deploys first and pushes to `master` directly, without a PR (CD-011).
 - `promote.yml` does not skip a promotion when `prod` already has the same image; it opens a PR anyway.
 - `deploy-railway.sh` requests the Railway deploy and finishes; it does not wait for the result or run a health check.
+- DEV provisioning requires instructor approval, verified Railway identifiers, an isolated database and application variables, and cost verification.
+- Automatic updates to `dev.json` depend on CD-008. The end-to-end deployment within 10 minutes has not yet been verified.
 
 
 ## Automatic Pull Request Checks (CD-009)

@@ -72,7 +72,7 @@ If it prints an error, or no answer, the app is not healthy. Change the path to 
 
 ### Promote to `prod`
 
-Only `ppd → prod` is allowed. Do not promote until `ppd` is verified.
+The supported promotion chain is `dev → ppd → prod`. Verify the source environment before promoting. DEV provisioning remains pending.
 
 1. Check that `ppd` and `prod` do not already have the same image. The workflow does not check this, and it would open a PR that redeploys the same image:
 

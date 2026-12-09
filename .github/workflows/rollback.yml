@@ -15,7 +15,7 @@ on:
         description: "Ambiente objetivo"
         required: true
         type: choice
-        options: [ppd, prod]
+        options: [dev, ppd, prod]
       strategy:
         description: "Estrategia de rollback"
         required: true
@@ -72,6 +72,13 @@ jobs:
             echo "❌ Directorio de app no válido: $APP_DIR"
             exit 1
           fi
+          case "$TARGET_ENVIRONMENT" in
+            dev|ppd|prod) ;;
+            *)
+              echo "❌ Ambiente inválido: $TARGET_ENVIRONMENT"
+              exit 1
+              ;;
+          esac
           if [[ "$ROLLBACK_STRATEGY" == "manual-tag" && ! "$TARGET_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
             echo "❌ target_tag no cumple el formato semántico esperado"
             exit 1

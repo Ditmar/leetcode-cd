@@ -7,6 +7,7 @@ on:
   push:
     branches: [master]
     paths:
+      - "apps/**/dev.json"
       - "apps/**/ppd.json"
       - "apps/**/prod.json"
 
@@ -20,7 +21,7 @@ on:
         description: "Ambiente a desplegar"
         required: true
         type: choice
-        options: [ppd, prod]
+        options: [dev, ppd, prod]
 
 # ── Permisos mínimos necesarios ───────────────────────────────────────────────
 permissions:
@@ -56,7 +57,7 @@ jobs:
               exit 1
             fi
             case "$ENV" in
-              ppd|prod) ;;
+              dev|ppd|prod) ;;
               *) echo "❌ Ambiente inválido: $ENV"; exit 1 ;;
             esac
 
@@ -93,7 +94,7 @@ jobs:
               exit 1
             fi
             case "$ENV" in
-              ppd|prod) ;;
+              dev|ppd|prod) ;;
               *) echo "❌ Ambiente inválido en archivo cambiado: $file"; exit 1 ;;
             esac
             if [[ "$file" != "apps/$APP/$ENV.json" ]]; then
@@ -122,7 +123,7 @@ jobs:
     if: needs.detect-changes.outputs.has-changes == 'true'
     runs-on: ubuntu-latest
 
-    # Usar environment de GitHub para requerir aprobación en prod/ppd
+    # DEV sin aprobación; PPD y PROD conservan sus reglas de protección.
     environment: ${{ matrix.environment }}
 
     # Serializa el acceso al repo: si la matrix despliega ppd y prod en paralelo,
@@ -170,7 +171,7 @@ jobs:
             exit 1
           fi
           case "$DEPLOY_ENVIRONMENT" in
-            ppd|prod) ;;
+            dev|ppd|prod) ;;
             *) echo "❌ Ambiente inválido: $DEPLOY_ENVIRONMENT"; exit 1 ;;
           esac
           EXPECTED_CONFIG="apps/$APP_NAME/$DEPLOY_ENVIRONMENT.json"

@@ -37,3 +37,11 @@ resolve_target_env() {
 
   printf '%s\n' "${target_env:-$railway_target}"
 }
+
+next_promotion_environment() {
+  case "${1:-}" in
+    dev) printf '%s\n' "ppd" ;;
+    ppd) printf '%s\n' "prod" ;;
+    *) return 1 ;;
+  esac
+}
