@@ -208,6 +208,13 @@ jobs:
           CONFIG_FILE: ${{ matrix.config_file }}
           DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
 
+      - name: Validate Railway environment variables
+        run: |
+          bash scripts/check-env.sh "$APP_NAME" "$DEPLOY_ENVIRONMENT"
+        env:
+          APP_NAME: ${{ matrix.app }}
+          DEPLOY_ENVIRONMENT: ${{ matrix.environment }}
+
       - name: Deploy to Railway
         run: |
           chmod +x scripts/deploy-railway.sh
