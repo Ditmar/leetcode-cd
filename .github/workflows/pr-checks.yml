@@ -61,7 +61,12 @@ jobs:
           "${install_dir}/shellcheck" --version
 
       - name: Analyze Bash scripts
-        run: shellcheck --severity=warning scripts/*.sh tests/test-pr-checks.sh
+        run: |
+          shellcheck --severity=warning \
+            scripts/*.sh \
+            tests/test-pr-checks.sh \
+            infra/piston/setup.sh \
+            infra/piston/install-runtimes.sh
 
       - name: Confirm ShellCheck catches a known defect
         run: |
@@ -105,3 +110,35 @@ jobs:
             echo "Actionlint did not detect the intentionally invalid fixture." >&2
             exit 1
           fi
+
+  validate-infra:
+    name: Validate execution infrastructure
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Validate Bash syntax
+        run: |
+          set -euo pipefail
+          bash -n infra/piston/setup.sh
+          bash -n infra/piston/install-runtimes.sh
+
+      - name: Validate Piston Compose
+        env:
+          PISTON_IMAGE: ghcr.io/engineer-man/piston@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        run: |
+          set -euo pipefail
+          docker compose -f infra/piston/docker-compose.yml config -q
+
+      - name: Validate RabbitMQ Compose
+        env:
+          RABBITMQ_IMAGE: rabbitmq:3.13-management
+          RABBITMQ_USER: ci-test-user
+          RABBITMQ_PASSWORD: ci-test-password-not-for-deployment
+        run: |
+          set -euo pipefail
+          docker compose -f infra/rabbitmq/docker-compose.yml config -q
