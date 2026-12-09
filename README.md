@@ -338,10 +338,64 @@ The JSON files on `master` are the single source of truth. `deploy.yml` and `rol
 ### Recommended flow
 
 1. Set the real values for each app directly in the Railway Dashboard: Project → Service → Variables → Add Variable.
-2. Railway keeps a separate set of variables per environment (`ppd`, `prod`), so nothing special is needed in this repo.
-3. This repo never stores variable values; the JSON files only say which image runs.
+2. Railway keeps a separate set of variables per environment (`ppd`, `prod`). Configure the required variables according to the corresponding application template.
+3. This repo stores documented examples and non-secret defaults, never real credentials. The JSON files contain deployment metadata only.
 
 To rotate a secret, update it in Railway. You do not need to touch this repo.
+
+### CD-007 — Environment variable validation
+
+Environment variable templates are available at:
+
+- `apps/api-leetcode/variables.example.env`
+- `apps/leetcode-spa/variables.example.env`
+- `apps/worker/variables.example.env` (preliminary)
+
+Each active variable is documented with its requirement status,
+sensitivity, purpose, and example or default value.
+
+The deployment workflow runs `scripts/check-env.sh` before deploying
+an image to Railway.
+
+Usage:
+
+```bash
+bash scripts/check-env.sh api-leetcode ppd
+bash scripts/check-env.sh leetcode-spa prod
+```
+
+The script requires Bash, jq, curl, and an authorized
+`RAILWAY_API_TOKEN`.
+
+Validation behavior:
+
+- Missing required variables block deployment.
+- Missing optional variables are reported without blocking deployment.
+- Undocumented variables generate warnings.
+- Railway API and connection errors block deployment.
+- Only variable names are displayed, never their values.
+
+The validator checks variable presence, not the correctness
+or validity of their values.
+
+Local isolated tests:
+
+```bash
+bash tests/test-check-env.sh
+```
+
+The tests use mocked Railway responses and do not require real
+credentials or perform deployments.
+
+Integration status:
+
+- The API template targets API-011 configuration.
+- The SPA template follows SPA-009 runtime configuration.
+- The worker template is preliminary, pending API-030, API-043
+  and CD-018 integration.
+- Execution limits and worker concurrency variable names must
+  be confirmed before enabling worker deployments.
+- Live Railway validation remains pending.
 
 ---
 

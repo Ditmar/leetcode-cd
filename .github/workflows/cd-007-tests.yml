@@ -1,0 +1,42 @@
+
+name: CD-007 tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  cd-007:
+    name: CD-007 environment validation tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Ensure dependencies are available
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq shellcheck
+
+      - name: Check bash syntax
+        shell: bash
+        run: |
+          bash -n scripts/check-env.sh
+          bash -n tests/test-check-env.sh
+
+      - name: Run ShellCheck
+        shell: bash
+        run: |
+          shellcheck -x scripts/check-env.sh
+          shellcheck -x tests/test-check-env.sh
+
+      - name: Run isolated CD-007 tests
+        shell: bash
+        run: bash tests/test-check-env.sh
