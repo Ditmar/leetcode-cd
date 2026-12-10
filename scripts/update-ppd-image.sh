@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # update-ppd-image.sh — CD-008
 #
-# Changes ONLY the `image` and `notes` fields of apps/<app>/ppd.json.
+# Updates `image` and `notes` and removes stale `imageDigest` from ppd.json.
 # Used by .github/workflows/update-ppd.yml when an app repository asks for a
 # new ppd image (repository_dispatch), and can be run locally the same way.
 #
@@ -113,7 +113,7 @@ main() {
     local tmp
     tmp="$(mktemp)"
     if ! jq --arg img "$image" --arg notes "$notes" \
-      '.image = $img | .notes = $notes' "$config" > "$tmp"; then
+      '.image = $img | .notes = $notes | del(.imageDigest)' "$config" > "$tmp"; then
       rm -f "$tmp"
       log_error "jq could not update $config_rel."
       return 1

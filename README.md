@@ -62,7 +62,7 @@ leetcode-cd/
 ├── scripts/
 │   ├── deploy-railway.sh         ← Updates the image in Railway and triggers the deploy
 │   ├── validate-image.sh         ← Checks that the Docker image exists on Docker Hub
-│   ├── update-ppd-image.sh       ← Changes only image/notes of ppd.json (CD-008)
+│   ├── update-ppd-image.sh       ← Updates image/notes, removes stale ppd digest (CD-008)
 │   └── promote.sh                ← Prepares a ppd → prod promotion locally
 │
 ├── .github/
@@ -226,7 +226,7 @@ release → docker push ditmar/<app>:X.Y.Z
 request-ppd job ── repository_dispatch ───────► update-ppd.yml
 (request-ppd-update.yml)  event: update-ppd-image   1. validates app, image repo and ppd tag
   payload: app, image, notes,                       2. scripts/update-ppd-image.sh
-           source_repo, source_sha, run URL            → changes ONLY image + notes of ppd.json
+           source_repo, source_sha, run URL            → updates image + notes, removes imageDigest
                                                     3. checks the tag on Docker Hub
                                                     4. force-pushes branch auto-ppd/<app>
                                                        (rebuilt from master every time)
@@ -243,7 +243,7 @@ Design decisions:
 
 - **`repository_dispatch` instead of a PR from each app repo.** The logic that edits `ppd.json` lives in one place (`update-ppd.yml` + `scripts/update-ppd-image.sh`). The app repos only send an event.
 - **One fixed branch per app: `auto-ppd/<app>`.** Each request rebuilds the branch from `master` and force-pushes it. If a PR from that branch is open, it is updated (`gh pr edit`), never duplicated. `concurrency: update-ppd-<app>` runs one request per app at a time, so two quick merges end in the same PR with the newest tag.
-- **Strict scope.** The app must be a folder in `apps/`, the image must keep the Docker repository already in its `ppd.json` (`api-leetcode` cannot point to another image), the tag must follow the ppd policy (`X.Y.Z` or `X.Y.Z-rc.N`, never `latest`), and the workflow fails if any file other than `apps/<app>/ppd.json` changes. Notes are cleaned (no new lines) and cut to 300 characters.
+- **Strict scope.** The app must be a folder in `apps/`, the image must keep the Docker repository already in its `ppd.json` (`api-leetcode` cannot point to another image), the tag must follow the ppd policy (`X.Y.Z` or `X.Y.Z-rc.N`, never `latest`), and the workflow fails if any file other than `apps/<app>/ppd.json` changes. Only `image` and `notes` are updated; any previous `imageDigest` is removed so the next deployment can record the new digest. All other fields stay intact. Notes are cleaned (no new lines) and cut to 300 characters.
 - **`prod` stays manual.** Nothing here reads or writes `prod.json`. Only `promote.yml` changes it.
 - **Same image as `master`** → no PR (the run ends green with a note in the summary).
 
@@ -262,13 +262,17 @@ Steps (the owner of `leetcode-cd`, `Ditmar`):
    - Where can it be installed: **Only on this account**.
 2. Copy the **Client ID** and generate a **private key** (`.pem`).
 3. **Install App → Only select repositories → `Ditmar/leetcode-cd`**. Do not install it on the app repos: the token can never reach a repo where the App is not installed.
-4. Save in each repo (Settings → Secrets and variables → Actions):
+4. Save `CD_APP_CLIENT_ID` as a repository variable in each repo (Settings → Secrets and variables → Actions). Store the private key as follows:
 
-| Repo | Variable | Secret |
+| Repo | Repository variable | Private key secret (full `.pem` content) |
 | --- | --- | --- |
-| `Ditmar/leetcode-cd` | `CD_APP_CLIENT_ID` | `CD_APP_PRIVATE_KEY` (full `.pem` content) |
-| `Ditmar/api-leetcode` | `CD_APP_CLIENT_ID` | `CD_APP_PRIVATE_KEY` |
-| `Ditmar/leetcode-spa` | `CD_APP_CLIENT_ID` | `CD_APP_PRIVATE_KEY` |
+| `Ditmar/leetcode-cd` | `CD_APP_CLIENT_ID` | Repository secret `CD_APP_PRIVATE_KEY` for `update-ppd.yml` |
+| `Ditmar/api-leetcode` | `CD_APP_CLIENT_ID` | Environment secret `CD_APP_PRIVATE_KEY` in `cd-dispatch` |
+| `Ditmar/leetcode-spa` | `CD_APP_CLIENT_ID` | Environment secret `CD_APP_PRIVATE_KEY` in `cd-dispatch` |
+
+5. In **each app repo**, go to Settings → Environments and create **`cd-dispatch`**. Under **Deployment branches and tags**, choose **Selected branches and tags** and add only a **branch** rule named **`master`**. Do not add tag rules, feature branch patterns, or select all protected branches. Add `CD_APP_PRIVATE_KEY` under that environment's secrets. Remove any repository secret or organization secret access that exposes the same key to the app repo: feature branches must not be able to read the private key or mint a CD token.
+
+The reusable workflow's `dispatch` job declares `environment: cd-dispatch` and runs only for pushes to `refs/heads/master`. It uses the environment in the **calling app repository**, so its deployment branch restriction protects the key even if someone edits a workflow on a feature branch. Keep the explicit `secrets` mapping in the caller example below. GitHub requires the secret to be passed, and the environment secret takes precedence when the internal job selects the environment. Do **not** put `environment` on the caller job that uses the reusable workflow; GitHub does not allow that combination. See [GitHub's reusable workflow secret rules](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow).
 
 Each workflow also narrows the token it asks for:
 
@@ -279,11 +283,11 @@ Each workflow also narrows the token it asks for:
 
 `contents: write` is the minimum GitHub accepts for `POST /repos/{owner}/{repo}/dispatches`. It also allows pushing branches in `leetcode-cd`, which is why the `master` ruleset in step 3 is **required**, not optional: with it, a leaked key can at most push a branch or open a PR that still needs review and green checks.
 
-**Rotation:** in the App settings generate a new private key, update the three `CD_APP_PRIVATE_KEY` secrets, run the manual check below, then delete the old key.
+**Rotation:** in the App settings generate a new private key, update the repository secret in `leetcode-cd` and the `cd-dispatch` environment secret in each app repo, run the manual check below, then delete the old key.
 
 #### Fallback: fine-grained personal token (`CD_REPO_TOKEN`)
 
-Used only when `CD_APP_CLIENT_ID` / `CD_APP_PRIVATE_KEY` are missing (the run shows a warning). Create it as `Ditmar` (a fine-grained token can only reach repos of its owner) with **Only select repositories → `Ditmar/leetcode-cd`**, `Contents: Read and write`, `Pull requests: Read and write`, expiration 90 days or less. Save it as secret `CD_REPO_TOKEN` in the three repos. Limitation: PRs are authored by `Ditmar`, so somebody else must approve them.
+Used only when `CD_APP_CLIENT_ID` / `CD_APP_PRIVATE_KEY` are missing (the run shows a warning). Create it as `Ditmar` (a fine-grained token can only reach repos of its owner) with **Only select repositories → `Ditmar/leetcode-cd`**, `Contents: Read and write`, `Pull requests: Read and write`, expiration 90 days or less. Save it as repository secret `CD_REPO_TOKEN` in `leetcode-cd` and as an environment secret in the same master-only `cd-dispatch` environment in each app repo. Limitation: PRs are authored by `Ditmar`, so somebody else must approve them.
 
 ### 2. Wire each app repo
 
@@ -306,6 +310,7 @@ jobs:
       image: ditmar/api-leetcode:${{ needs.release.outputs.version }}
       app_client_id: ${{ vars.CD_APP_CLIENT_ID }}
     secrets:
+      # Resolved from cd-dispatch by the reusable workflow's dispatch job.
       CD_APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}
 ```
 

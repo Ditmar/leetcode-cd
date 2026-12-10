@@ -3,7 +3,7 @@ name: Update ppd image (auto PR)
 # CD-008: an app repository published a new image from master and asks this
 # repo to deploy it to ppd. This workflow:
 #   1. validates the request (app folder, image repository, ppd tag policy),
-#   2. changes ONLY `image` and `notes` in apps/<app>/ppd.json,
+#   2. updates `image` and `notes`, removes stale `imageDigest` in ppd.json,
 #   3. pushes the fixed branch auto-ppd/<app> (rebuilt from master each time),
 #   4. opens a PR, or updates the open one for that branch (never duplicates).
 #
@@ -123,6 +123,18 @@ jobs:
             exit 1
           fi
 
+          # Only image/notes updates and removal of the previous digest are allowed.
+          if ! git show "HEAD:apps/$APP_NAME/ppd.json" | jq -e \
+            --slurpfile updated "apps/$APP_NAME/ppd.json" '
+              . as $before | $updated[0] as $after |
+              if $before.image == $after.image then $before == $after
+              else ($before | .image = $after.image | .notes = $after.notes |
+                    del(.imageDigest)) == $after end
+            ' >/dev/null; then
+            echo "::error::Only image, notes and removal of imageDigest may change; the same image must remain a no-op."
+            exit 1
+          fi
+
       - name: Verify image on Docker Hub
         if: steps.update.outputs.changed == 'true'
         env:
@@ -192,7 +204,7 @@ jobs:
             echo ""
             echo "**Notes:** $NEW_NOTES"
             echo ""
-            echo "Only \`image\` and \`notes\` of \`ppd.json\` change. \`prod.json\` is not touched: promote with **Promote Between Environments** after the ppd smoke test."
+            echo "Only \`image\` and \`notes\` of \`ppd.json\` are updated, and any previous \`imageDigest\` is removed. \`prod.json\` is not touched: promote with **Promote Between Environments** after the ppd smoke test."
             echo ""
             echo "### Before approving"
             echo "- [ ] Pull Request Checks are green (config, protected fields, image on Docker Hub)"

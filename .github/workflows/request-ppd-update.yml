@@ -5,6 +5,14 @@ name: Request ppd update (reusable)
 # master. It sends a `repository_dispatch` (update-ppd-image) to leetcode-cd,
 # where update-ppd.yml opens or updates the ppd PR.
 #
+# In each app repo, create the cd-dispatch environment with deployment branches
+# restricted to the master branch only (no tags). Store CD_APP_PRIVATE_KEY as
+# an environment secret, never as a repository/organization secret available
+# to feature branches. The dispatch job below selects the caller's environment;
+# a job using a reusable workflow cannot itself declare environment.
+# Keep the explicit secret mapping below so the environment secret is available
+# to the reusable workflow. Do not create a repository secret with the same name.
+#
 # Example (in the app repo, after the job that pushes the image):
 #
 #   request-ppd:
@@ -50,7 +58,7 @@ on:
         default: ""
     secrets:
       CD_APP_PRIVATE_KEY:
-        description: "Private key of the GitHub App (preferred)"
+        description: "GitHub App private key from the caller's master-only cd-dispatch environment (preferred)"
         required: false
       CD_REPO_TOKEN:
         description: "Fallback: fine-grained token with Contents: write on the CD repository only"
@@ -61,6 +69,8 @@ permissions: {}
 jobs:
   dispatch:
     name: Request ppd PR in leetcode-cd
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    environment: cd-dispatch
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -86,7 +96,7 @@ jobs:
             echo "mode=pat" >> "$GITHUB_OUTPUT"
             echo "::warning::Using the CD_REPO_TOKEN fallback instead of the GitHub App."
           else
-            echo "::error::No credentials. Pass app_client_id + CD_APP_PRIVATE_KEY, or CD_REPO_TOKEN."
+            echo "::error::No credentials. Set app_client_id and the cd-dispatch environment secret CD_APP_PRIVATE_KEY (pass it by name), or CD_REPO_TOKEN."
             exit 1
           fi
 

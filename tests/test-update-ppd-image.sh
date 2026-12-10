@@ -39,6 +39,7 @@ JSON
   "notes": "prod notes"
 }
 JSON
+  cp "$dir/apps/my-app/prod.json" "$dir/prod.before"
   printf '%s' "$dir"
 }
 
@@ -48,9 +49,8 @@ run_update() {
   bash "$dir/scripts/update-ppd-image.sh" "$@" 2>"$dir/stderr"
 }
 
-# 1. Valid update changes only image and notes.
+# 1. Valid update without a digest changes only image and notes.
 dir="$(setup valid)"
-cp "$dir/apps/my-app/prod.json" "$dir/prod.before"
 cp "$dir/apps/my-app/ppd.json" "$dir/ppd.before"
 if out="$(run_update "$dir" my-app owner/my-app:1.1.0 "release 1.1.0")" &&
   grep -qx 'changed=true' <<< "$out" &&
@@ -61,10 +61,11 @@ else
   fail "valid update reports changed=true ($(cat "$dir/stderr"))"
 fi
 if [[ "$(jq -r .image "$dir/apps/my-app/ppd.json")" == "owner/my-app:1.1.0" &&
-  "$(jq -r .notes "$dir/apps/my-app/ppd.json")" == "release 1.1.0" ]]; then
-  pass "image and notes are written"
+  "$(jq -r .notes "$dir/apps/my-app/ppd.json")" == "release 1.1.0" ]] &&
+  jq -e 'has("imageDigest") | not' "$dir/apps/my-app/ppd.json" >/dev/null; then
+  pass "image and notes are written without adding a digest"
 else
-  fail "image and notes are written"
+  fail "image and notes are written without adding a digest"
 fi
 if [[ "$(jq -S 'del(.image, .notes)' "$dir/ppd.before")" == "$(jq -S 'del(.image, .notes)' "$dir/apps/my-app/ppd.json")" ]]; then
   pass "other ppd fields are unchanged"
@@ -77,16 +78,44 @@ else
   fail "prod.json is never touched"
 fi
 
-# 2. Same image: no change, file identical.
-dir="$(setup same)"
+# A new image removes the previous digest, preserving all other fields.
+dir="$(setup digest)"
+jq '.imageDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' \
+  "$dir/apps/my-app/ppd.json" > "$dir/with-digest.json"
+mv "$dir/with-digest.json" "$dir/apps/my-app/ppd.json"
 cp "$dir/apps/my-app/ppd.json" "$dir/ppd.before"
-if out="$(run_update "$dir" my-app owner/my-app:1.0.0 "x")" &&
-  grep -qx 'changed=false' <<< "$out" &&
-  cmp -s "$dir/ppd.before" "$dir/apps/my-app/ppd.json"; then
-  pass "same image is a no-op"
+if out="$(run_update "$dir" my-app owner/my-app:1.1.0 "release 1.1.0")" &&
+  grep -qx 'changed=true' <<< "$out" &&
+  jq -e '.image == "owner/my-app:1.1.0" and .notes == "release 1.1.0" and
+         (has("imageDigest") | not)' "$dir/apps/my-app/ppd.json" >/dev/null; then
+  pass "new image removes the previous imageDigest"
 else
-  fail "same image is a no-op"
+  fail "new image removes the previous imageDigest"
 fi
+if [[ "$(jq -S 'del(.image, .notes, .imageDigest)' "$dir/ppd.before")" == \
+  "$(jq -S 'del(.image, .notes, .imageDigest)' "$dir/apps/my-app/ppd.json")" ]]; then
+  pass "digest removal preserves all other ppd fields"
+else
+  fail "digest removal preserves all other ppd fields"
+fi
+
+# 2. Same image: no change, file identical, including any existing digest.
+for digest in absent present; do
+  dir="$(setup "same-$digest")"
+  if [[ "$digest" == present ]]; then
+    jq '.imageDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' \
+      "$dir/apps/my-app/ppd.json" > "$dir/with-digest.json"
+    mv "$dir/with-digest.json" "$dir/apps/my-app/ppd.json"
+  fi
+  cp "$dir/apps/my-app/ppd.json" "$dir/ppd.before"
+  if out="$(run_update "$dir" my-app owner/my-app:1.0.0 "different notes")" &&
+    grep -qx 'changed=false' <<< "$out" &&
+    cmp -s "$dir/ppd.before" "$dir/apps/my-app/ppd.json"; then
+    pass "same image is a no-op with digest $digest"
+  else
+    fail "same image is a no-op with digest $digest"
+  fi
+done
 
 # 3. rc prerelease accepted in ppd (CD-009 ppd policy).
 dir="$(setup rc)"
@@ -169,6 +198,13 @@ if ln -s "$dir/apps/my-app" "$dir/apps/link-app" 2>/dev/null && [[ -L "$dir/apps
 else
   echo "SKIP: symlinks not supported here"
 fi
+
+# Check production files in every case, including rejected and no-op updates.
+for dir in "$WORK"/repo-*; do
+  if ! cmp -s "$dir/prod.before" "$dir/apps/my-app/prod.json"; then
+    fail "prod.json was modified in ${dir##*/}"
+  fi
+done
 
 echo ""
 echo "Passed: $PASS  Failed: $FAIL"
