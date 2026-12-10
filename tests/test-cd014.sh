@@ -225,7 +225,7 @@ run_smoke() {
     SMOKE_TEST_AUTOMATION_TOKEN="$automation_token" \
     SMOKE_DIAGNOSTICS_TOKEN="$diagnostics_token" \
     EXPECTED_SPA_VERSION="$expected_version" \
-    bash "$ROOT/scripts/smoke-tests.sh" "$ROOT/$config"
+    bash "$ROOT/scripts/smoke-tests.sh" "${config/#apps\//$ROOT/apps/}"
 }
 
 expect_exit "API signup, login and cleanup succeed" 0 \
@@ -245,7 +245,7 @@ grep -q '^DELETE api/auth/smoke-test-user cd014-smoke-[a-f0-9]\{32\}@smoke.inval
 pass "API uses a reserved unique identity and confirms cleanup"
 
 expect_exit "API production smoke does not create accounts" 0 \
-  "PASS: API signup/login account creation is PPD-only; production smoke remains read-only" \
+  "PASS: API signup/login account creation is PPD-only; prod smoke remains read-only" \
   run_smoke apps/api-leetcode/prod.json api_ok ""
 if grep -q '^POST api/auth/signup ' "$WORK/calls.log" ||
    grep -q '^DELETE api/auth/smoke-test-user ' "$WORK/calls.log"; then
@@ -365,7 +365,7 @@ expect_exit "empty SPA packageVersion fails" 1 \
   "GET /sysinfo: packageVersion is missing or invalid" run_smoke \
   apps/leetcode-spa/ppd.json sysinfo_empty_version
 expect_exit "SPA production passes read-only page checks without optional diagnostics" 0 \
-  "PASS: SPA version check is PPD-only; production smoke remains read-only" \
+  "PASS: SPA version check is PPD-only; prod smoke remains read-only" \
   run_smoke apps/leetcode-spa/prod.json sysinfo_unavailable "" "" ""
 if grep -q '^GET sysinfo ' "$WORK/calls.log"; then
   fail "SPA production smoke requested /sysinfo"
@@ -377,5 +377,37 @@ expect_exit "SPA sysinfo HTTP 500 fails" 1 \
 expect_exit "SPA sysinfo connection failure fails" 1 \
   "GET /sysinfo: request failed or exceeded its time limit" \
   run_smoke apps/leetcode-spa/ppd.json sysinfo_connection_error
+
+# CD-016 compatibility: DEV smoke checks must remain read-only.
+jq '.environment = "dev"' "$ROOT/apps/api-leetcode/prod.json" > "$WORK/api-dev.json"
+jq '.environment = "dev"' "$ROOT/apps/leetcode-spa/prod.json" > "$WORK/spa-dev.json"
+
+expect_exit "API DEV smoke passes without automation secrets" 0 \
+  "PASS: API signup/login account creation is PPD-only; dev smoke remains read-only" \
+  run_smoke "$WORK/api-dev.json" api_ok "" "" ""
+
+for endpoint in health/ready api/courses api/problems; do
+  grep -q "^GET $endpoint " "$WORK/calls.log" ||
+    fail "API DEV did not check $endpoint"
+done
+
+if grep -Eq '^(POST|DELETE) |^GET api/auth/' "$WORK/calls.log"; then
+  fail "API DEV smoke attempted account operations"
+fi
+pass "API DEV smoke remains read-only"
+
+expect_exit "SPA DEV smoke passes without diagnostics secrets" 0 \
+  "PASS: SPA version check is PPD-only; dev smoke remains read-only" \
+  run_smoke "$WORK/spa-dev.json" sysinfo_unavailable "" "" ""
+
+grep -q '^GET  ' "$WORK/calls.log" ||
+  fail "SPA DEV did not check the home page"
+grep -q '^GET problems ' "$WORK/calls.log" ||
+  fail "SPA DEV did not check the problems page"
+
+if grep -q '^GET sysinfo ' "$WORK/calls.log"; then
+  fail "SPA DEV smoke requested /sysinfo"
+fi
+pass "SPA DEV skips diagnostics and image-version comparison"
 
 printf 'CD-014 local smoke-script tests passed.\n'

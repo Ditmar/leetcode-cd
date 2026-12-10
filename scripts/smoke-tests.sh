@@ -47,7 +47,7 @@ BASE_URL="$(jq -r '.baseUrl // empty' "$CONFIG_FILE")"
 IMAGE="$(jq -r '.image // empty' "$CONFIG_FILE")"
 
 [[ "$APP" == "api-leetcode" || "$APP" == "leetcode-spa" ]] || error "Unsupported application: $APP"
-[[ "$ENVIRONMENT" == "ppd" || "$ENVIRONMENT" == "prod" ]] || error "Unsupported environment: $ENVIRONMENT"
+[[ "$ENVIRONMENT" == "dev" || "$ENVIRONMENT" == "ppd" || "$ENVIRONMENT" == "prod" ]] || error "Unsupported environment: $ENVIRONMENT"
 [[ -n "$IMAGE" ]] || error "Configuration has no image"
 [[ "$BASE_URL" =~ ^https?://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(:[0-9]{1,5})?$ ]] ||
   error "Configuration has an invalid baseUrl"
@@ -240,8 +240,8 @@ check_api() {
   fi
   pass "GET /api/problems"
 
-  if [[ "$ENVIRONMENT" == "prod" ]]; then
-    pass "API signup/login account creation is PPD-only; production smoke remains read-only"
+  if [[ "$ENVIRONMENT" != "ppd" ]]; then
+    pass "API signup/login account creation is PPD-only; $ENVIRONMENT smoke remains read-only"
     return 0
   fi
 
@@ -319,8 +319,8 @@ check_spa() {
     error "GET /problems: expected page title was not found"
   pass "GET /problems"
 
-  if [[ "$ENVIRONMENT" == "prod" ]]; then
-    pass "SPA version check is PPD-only; production smoke remains read-only"
+  if [[ "$ENVIRONMENT" != "ppd" ]]; then
+    pass "SPA version check is PPD-only; $ENVIRONMENT smoke remains read-only"
     return 0
   fi
 

@@ -395,14 +395,26 @@ grep -Fq 'ref: master' "$WORKFLOW" || fail "promotion workflow must check out ma
 grep -Fq 'GITHUB_REF' "$WORKFLOW" || fail "promotion workflow must reject runs outside master"
 grep -Fq 'CD014_REQUIRE_PPD_SMOKE: ${{ vars.CD014_REQUIRE_PPD_SMOKE }}' "$WORKFLOW" ||
   fail "promotion workflow does not read the opt-in repository variable"
-grep -Fq "if: env.CD014_REQUIRE_PPD_SMOKE == 'true'" "$WORKFLOW" ||
+grep -Fq "if: env.CD014_REQUIRE_PPD_SMOKE == 'true' && env.FROM_ENVIRONMENT == 'ppd'" "$WORKFLOW" ||
   fail "PPD evidence gate is not explicitly enabled by the repository variable"
-grep -Fq "if: env.CD014_REQUIRE_PPD_SMOKE != 'true'" "$WORKFLOW" ||
+grep -Fq "if: env.CD014_REQUIRE_PPD_SMOKE != 'true' || env.FROM_ENVIRONMENT != 'ppd'" "$WORKFLOW" ||
   fail "promotion workflow does not leave the gate disabled by default"
 grep -Fq 'CD014_REQUIRE_PPD_SMOKE debe estar vacío, false o true.' "$WORKFLOW" ||
   fail "promotion workflow does not reject invalid opt-in values"
 grep -Fq 'set the repository variable CD014_REQUIRE_PPD_SMOKE to true' "$WORKFLOW" ||
   fail "disabled gate does not explain how to opt in"
 pass "workflow gates the JSON update and PR on PPD evidence verification"
+
+# CD-016 compatibility: DEV-to-PPD must bypass the PPD gate.
+verify_condition="$(grep -A 1 -F -- '- name: Verify latest PPD smoke result' "$WORKFLOW" | tail -n 1)"
+skip_condition="$(grep -A 1 -F -- '- name: Skip PPD smoke promotion gate' "$WORKFLOW" | tail -n 1)"
+
+[[ "$verify_condition" == "        if: env.CD014_REQUIRE_PPD_SMOKE == 'true' && env.FROM_ENVIRONMENT == 'ppd'" ]] ||
+  fail "PPD gate must not run for DEV-to-PPD promotions"
+
+[[ "$skip_condition" == "        if: env.CD014_REQUIRE_PPD_SMOKE != 'true' || env.FROM_ENVIRONMENT != 'ppd'" ]] ||
+  fail "DEV-to-PPD promotions must skip the PPD gate"
+
+pass "DEV-to-PPD skips the PPD gate even when the opt-in is enabled"
 
 printf 'All promotion smoke-result tests passed.\n'

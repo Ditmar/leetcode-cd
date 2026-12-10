@@ -117,18 +117,21 @@ jobs:
           echo "📦 Imagen a promover: $IMAGE"
 
       - name: Verify latest PPD smoke result
-        if: env.CD014_REQUIRE_PPD_SMOKE == 'true'
+        if: env.CD014_REQUIRE_PPD_SMOKE == 'true' && env.FROM_ENVIRONMENT == 'ppd'
         run: |
           bash scripts/check-ppd-smoke-for-promotion.sh \
             "apps/$APP_NAME/$FROM_ENVIRONMENT.json" "$SOURCE_IMAGE"
         env:
           SOURCE_IMAGE: ${{ steps.source.outputs.image }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Skip PPD smoke promotion gate
-        if: env.CD014_REQUIRE_PPD_SMOKE != 'true'
-        run: echo "::notice::CD-014 PPD smoke promotion gate is disabled; set the repository variable CD014_REQUIRE_PPD_SMOKE to true to require PASSED evidence."
-
+        if: env.CD014_REQUIRE_PPD_SMOKE != 'true' || env.FROM_ENVIRONMENT != 'ppd'
+        run: |
+          if [[ "$FROM_ENVIRONMENT" != "ppd" ]]; then
+            echo "::notice::CD-014 PPD smoke promotion gate only applies to ppd-to-prod promotions."
+          else
+            echo "::notice::CD-014 PPD smoke promotion gate is disabled; set the repository variable CD014_REQUIRE_PPD_SMOKE to true to require PASSED evidence."
+          fi
       - name: Guard against latest tag in prod/ppd
         run: |
           TAG="$SOURCE_TAG"
