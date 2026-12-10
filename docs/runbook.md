@@ -244,6 +244,12 @@ If a secret leaked, rotate it first and investigate after. Then open an incident
 
 Use this procedure when the API Railway Pre-Deploy migration fails. A failed pre-deploy prevents the new deployment from proceeding. Railway does not automatically retry the command. Do not promote the release or repeatedly rerun it without understanding the failure.
 
+### Until API-018 is done
+Right now migrations still run when the API boots, so a broken one can put the service in a restart loop with no separate hook output.
+- Pause the rollout and hold prod.
+- Inspect container logs instead of retrying blindly.
+- Roll back the container tag only when the prior build still matches the current schema.
+
 ### First response
 
 1. Stop the release. Do not promote the image to `prod`.
@@ -266,6 +272,8 @@ Contact the API owner for Prisma/schema issues, the database owner for database 
 ### Operational verification pending
 
 This procedure has not yet been exercised in a controlled `ppd` failure test. Verify that a failed pre-deploy leaves the currently running API available before relying on that acceptance criterion.
+
+---
 
 ## 6. What to do if the database is down
 
