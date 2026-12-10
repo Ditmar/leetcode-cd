@@ -42,7 +42,7 @@ Only two environments exist. The main branch is **`master`**.
 
 | Environment | Purpose                                                 | Typical tags        | How it gets a new version                         |
 | ----------- | ------------------------------------------------------- | ------------------- | ------------------------------------------------- |
-| `ppd`       | Pre-production: smoke test on production infrastructure | `MAJOR.MINOR.PATCH` | Edit `ppd.json` + PR + merge to `master`          |
+| `ppd`       | Pre-production: smoke test on production infrastructure | `MAJOR.MINOR.PATCH` | Automatic PR from the app CI (CD-008) + merge     |
 | `prod`      | Real production                                         | `MAJOR.MINOR.PATCH` | Promotion from `ppd` (PR opened by `promote.yml`) |
 
 Both environments live in the same Railway project (`leetcode`). Whether a reviewer must approve each deploy depends on the GitHub Environments configured in the repo (see [Initial setup](#initial-setup)).
@@ -64,6 +64,7 @@ leetcode-cd/
 ├── scripts/
 │   ├── deploy-railway.sh         ← Updates the image in Railway and triggers the deploy
 │   ├── validate-image.sh         ← Checks that the Docker image exists on Docker Hub
+│   ├── update-ppd-image.sh       ← Updates image/notes, removes stale ppd digest (CD-008)
 │   └── promote.sh                ← Prepares a ppd → prod promotion locally
 │
 ├── docs/
@@ -73,6 +74,8 @@ leetcode-cd/
 │   └── workflows/
 │       ├── deploy.yml            ← Runs when ppd.json / prod.json change on master
 │       ├── promote.yml           ← Manual workflow that opens a promotion PR
+│       ├── update-ppd.yml        ← Opens/updates the ppd PR when an app publishes an image
+│       ├── request-ppd-update.yml← Reusable workflow the app repos call (sends the event)
 │       └── rollback.yml          ← Manual rollback (commits directly to master)
 │
 └── README.md
@@ -90,11 +93,12 @@ To add a new app, create `apps/<new-app>/` with its `ppd.json` and `prod.json`.
 App repo: new commit
     │
     ▼
-Build the image → docker push ditmar/api-leetcode:0.2.0      [manual today]
-    │
+App CI on master: release → docker push ditmar/api-leetcode:0.2.0
+    │        → repository_dispatch (update-ppd-image)          [CD-008]
     ▼
-leetcode-cd: edit apps/api-leetcode/ppd.json → "image": "...:0.2.0"
-    │        open PR → merge to master → deploy.yml requests the deploy to ppd
+leetcode-cd: update-ppd.yml opens/updates PR auto-ppd/api-leetcode
+    │        (ppd.json "image": "...:0.2.0") → PR checks → 1 review
+    │        → merge to master → deploy.yml requests the deploy to ppd
     │
     ▼  [deployment finished OK in Railway + smoke test OK in ppd]
 leetcode-cd: promote.yml (ppd → prod) → opens PR with prod.json updated
@@ -102,7 +106,7 @@ leetcode-cd: promote.yml (ppd → prod) → opens PR with prod.json updated
              [verify in Railway again]
 ```
 
-The app repositories do **not** update this repo automatically (planned, ticket CD-008). Today the `image` edit is a manual step.
+The app repositories open the `ppd` PR automatically (see [Automatic ppd PRs from the app repos (CD-008)](#automatic-ppd-prs-from-the-app-repos-cd-008)). Promotion to `prod` stays manual.
 
 ### What `deploy.yml` does
 
@@ -125,6 +129,8 @@ It runs on every push to `master` that changes `apps/**/ppd.json` or `apps/**/pr
 | ---------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `RAILWAY_API_TOKEN`                      | `deploy.yml`, `rollback.yml`                | Railway API token (Railway → Account Settings → Tokens). Required.                                              |
 | `GITHUB_TOKEN` | `deploy.yml`, `promote.yml`, `rollback.yml` | Provided automatically by GitHub: checkout, pushes to `master`, and branch and PR creation in `promote.yml`. |
+| `CD_APP_PRIVATE_KEY` (+ variable `CD_APP_CLIENT_ID`) | `update-ppd.yml` | GitHub App installed only on this repo. Pushes `auto-ppd/<app>` and opens the ppd PR (CD-008). |
+| `CD_REPO_TOKEN`                          | `update-ppd.yml`                            | Optional fallback when the App is not set: fine-grained token limited to this repo. |
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | None today                                  | Read by `validate-image.sh` for private images, but **the workflows do not pass them**. Keep the images public. |
 
 ### 2. GitHub Environments (for approvals)
@@ -185,7 +191,9 @@ Each `apps/<app>/<env>.json` describes the desired state of one deployment:
 
 ## How do I deploy a new version?
 
-### Option A: Edit the JSON and open a PR (recommended)
+Normally you do nothing: a merge to `master` in the app repo opens the ppd PR for you ([CD-008](#automatic-ppd-prs-from-the-app-repos-cd-008)). The options below are for manual cases.
+
+### Option A: Edit the JSON and open a PR
 
 ```bash
 # 1. Make sure the image exists on Docker Hub
@@ -207,6 +215,158 @@ Merge the PR, approve the `ppd` environment if GitHub asks for it, and watch the
 ### Option B: Manual workflow
 
 GitHub Actions → **Deploy to Railway** → Run workflow → choose `app` (`api-leetcode` or `leetcode-spa`) and `environment` (`ppd` or `prod`). It redeploys the image the file has right now.
+
+---
+
+## Automatic ppd PRs from the app repos (CD-008)
+
+When an app repo (`api-leetcode`, `leetcode-spa`) publishes a new image from `master`, its CI asks this repo to update `ppd`. Nobody edits `ppd.json` by hand.
+
+```
+App repo (push to master)                       leetcode-cd
+─────────────────────────                       ───────────────────────────────────────────
+release → docker push ditmar/<app>:X.Y.Z
+    │
+    ▼
+request-ppd job ── repository_dispatch ───────► update-ppd.yml
+(request-ppd-update.yml)  event: update-ppd-image   1. validates app, image repo and ppd tag
+  payload: app, image, notes,                       2. scripts/update-ppd-image.sh
+           source_repo, source_sha, run URL            → updates image + notes, removes imageDigest
+                                                    3. checks the tag on Docker Hub
+                                                    4. force-pushes branch auto-ppd/<app>
+                                                       (rebuilt from master every time)
+                                                    5. opens the PR, or edits the open one
+                                                              │
+                                                              ▼
+                                                    Pull Request Checks (CD-009) + 1 review
+                                                              │ merge
+                                                              ▼
+                                                    deploy.yml → Railway ppd
+```
+
+Design decisions:
+
+- **`repository_dispatch` instead of a PR from each app repo.** The logic that edits `ppd.json` lives in one place (`update-ppd.yml` + `scripts/update-ppd-image.sh`). The app repos only send an event.
+- **One fixed branch per app: `auto-ppd/<app>`.** Each request rebuilds the branch from `master` and force-pushes it. If a PR from that branch is open, it is updated (`gh pr edit`), never duplicated. `concurrency: update-ppd-<app>` runs one request per app at a time, so two quick merges end in the same PR with the newest tag.
+- **Strict scope.** The app must be a folder in `apps/`, the image must keep the Docker repository already in its `ppd.json` (`api-leetcode` cannot point to another image), the tag must follow the ppd policy (`X.Y.Z` or `X.Y.Z-rc.N`, never `latest`), and the workflow fails if any file other than `apps/<app>/ppd.json` changes. Only `image` and `notes` are updated; any previous `imageDigest` is removed so the next deployment can record the new digest. All other fields stay intact. Notes are cleaned (no new lines) and cut to 300 characters.
+- **`prod` stays manual.** Nothing here reads or writes `prod.json`. Only `promote.yml` changes it.
+- **Same image as `master`** → no PR (the run ends green with a note in the summary).
+
+### 1. Create the GitHub App (recommended credential)
+
+GitHub does not start `pull_request` workflows for events made with the default `GITHUB_TOKEN`. The PR must be pushed and opened with another identity, or the CD-009 checks never run. A GitHub App is that identity:
+
+- The PR author is the bot (`<app-slug>[bot]`), not a person, so any maintainer can give the required review. With a personal token the owner of the token is the author and cannot approve their own PR.
+- Tokens are created per run by `actions/create-github-app-token`, last at most 1 hour, are revoked at the end of the job, and do not depend on anyone's account.
+
+Steps (the owner of `leetcode-cd`, `Ditmar`):
+
+1. GitHub → Settings → Developer settings → **GitHub Apps → New GitHub App**.
+   - Name: e.g. `leetcode-cd-bot`. Homepage URL: the repo URL. **Webhook: off**.
+   - Repository permissions: `Contents: Read and write`, `Pull requests: Read and write` (Metadata: Read is added automatically). Nothing else.
+   - Where can it be installed: **Only on this account**.
+2. Copy the **Client ID** and generate a **private key** (`.pem`).
+3. **Install App → Only select repositories → `Ditmar/leetcode-cd`**. Do not install it on the app repos: the token can never reach a repo where the App is not installed.
+4. Save `CD_APP_CLIENT_ID` as a repository variable in each repo (Settings → Secrets and variables → Actions). Store the private key as follows:
+
+| Repo | Repository variable | Private key secret (full `.pem` content) |
+| --- | --- | --- |
+| `Ditmar/leetcode-cd` | `CD_APP_CLIENT_ID` | Repository secret `CD_APP_PRIVATE_KEY` for `update-ppd.yml` |
+| `Ditmar/api-leetcode` | `CD_APP_CLIENT_ID` | Environment secret `CD_APP_PRIVATE_KEY` in `cd-dispatch` |
+| `Ditmar/leetcode-spa` | `CD_APP_CLIENT_ID` | Environment secret `CD_APP_PRIVATE_KEY` in `cd-dispatch` |
+
+5. In **each app repo**, go to Settings → Environments and create **`cd-dispatch`**. Under **Deployment branches and tags**, choose **Selected branches and tags** and add only a **branch** rule named **`master`**. Do not add tag rules, feature branch patterns, or select all protected branches. Add `CD_APP_PRIVATE_KEY` under that environment's secrets. Remove any repository secret or organization secret access that exposes the same key to the app repo: feature branches must not be able to read the private key or mint a CD token.
+
+The reusable workflow's `dispatch` job declares `environment: cd-dispatch` and runs only for pushes to `refs/heads/master`. It uses the environment in the **calling app repository**, so its deployment branch restriction protects the key even if someone edits a workflow on a feature branch. Keep the explicit `secrets` mapping in the caller example below. GitHub requires the secret to be passed, and the environment secret takes precedence when the internal job selects the environment. Do **not** put `environment` on the caller job that uses the reusable workflow; GitHub does not allow that combination. See [GitHub's reusable workflow secret rules](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow).
+
+Each workflow also narrows the token it asks for:
+
+| Workflow | Token scope |
+| --- | --- |
+| `update-ppd.yml` (leetcode-cd) | repo `leetcode-cd`, `contents: write`, `pull-requests: write` |
+| `request-ppd-update.yml` (app repos) | repo `leetcode-cd`, `contents: write` only |
+
+`contents: write` is the minimum GitHub accepts for `POST /repos/{owner}/{repo}/dispatches`. It also allows pushing branches in `leetcode-cd`, which is why the `master` ruleset in step 3 is **required**, not optional: with it, a leaked key can at most push a branch or open a PR that still needs review and green checks.
+
+**Rotation:** in the App settings generate a new private key, update the repository secret in `leetcode-cd` and the `cd-dispatch` environment secret in each app repo, run the manual check below, then delete the old key.
+
+#### Fallback: fine-grained personal token (`CD_REPO_TOKEN`)
+
+Used only when `CD_APP_CLIENT_ID` / `CD_APP_PRIVATE_KEY` are missing (the run shows a warning). Create it as `Ditmar` (a fine-grained token can only reach repos of its owner) with **Only select repositories → `Ditmar/leetcode-cd`**, `Contents: Read and write`, `Pull requests: Read and write`, expiration 90 days or less. Save it as repository secret `CD_REPO_TOKEN` in `leetcode-cd` and as an environment secret in the same master-only `cd-dispatch` environment in each app repo. Limitation: PRs are authored by `Ditmar`, so somebody else must approve them.
+
+### 2. Wire each app repo
+
+Add one job after the job that pushes the image, and run it only on pushes to `master`. Example for `api-leetcode` (`.github/workflows/release-master.yml`):
+
+```yaml
+jobs:
+  release:
+    uses: ./.github/workflows/release-reusable.yml
+    secrets: inherit
+    permissions:
+      contents: write
+
+  request-ppd:
+    needs: release          # waits for the docker push job inside release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    uses: Ditmar/leetcode-cd/.github/workflows/request-ppd-update.yml@master
+    with:
+      app: api-leetcode
+      image: ditmar/api-leetcode:${{ needs.release.outputs.version }}
+      app_client_id: ${{ vars.CD_APP_CLIENT_ID }}
+    secrets:
+      # Resolved from cd-dispatch by the reusable workflow's dispatch job.
+      CD_APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}
+```
+
+The called workflow must expose the version. In `release-reusable.yml` add:
+
+```yaml
+on:
+  workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.release.outputs.version }}
+```
+
+`leetcode-spa` does the same with `app: leetcode-spa` and `image: ditmar/leetcode-spa:<version>`, after the job that pushes its image. If the release is skipped (for example on a `chore: release` commit), `request-ppd` is skipped too. With the PAT fallback, pass `CD_REPO_TOKEN: ${{ secrets.CD_REPO_TOKEN }}` under `secrets` instead.
+
+Without the reusable workflow, any job can send the event with a token from `actions/create-github-app-token` (`owner: Ditmar`, `repositories: leetcode-cd`, `permission-contents: write`):
+
+```bash
+jq -n --arg app api-leetcode --arg image ditmar/api-leetcode:1.2.3 \
+      --arg notes "api-leetcode@abc1234: feat: new endpoint" \
+  '{event_type:"update-ppd-image", client_payload:{app:$app, image:$image, notes:$notes}}' \
+| GH_TOKEN="$APP_TOKEN" gh api --method POST repos/Ditmar/leetcode-cd/dispatches --input -
+```
+
+### 3. Protect `master` in leetcode-cd (required)
+
+Settings → Rules → Rulesets (or Branches) → `master`:
+
+- Require a pull request with **1 approval**, and dismiss stale approvals on new commits (a newer image force-pushed to `auto-ppd/<app>` needs a new review).
+- Require the status checks `Validate deployment configs`, `ShellCheck` and `Actionlint`.
+- Block force pushes and deletion of `master`.
+- Do **not** add the CD-008 GitHub App (or the `CD_REPO_TOKEN` owner) to the bypass list.
+- Optional: keep required reviewers on the `ppd` GitHub Environment so `deploy.yml` also waits for an approval.
+
+`deploy.yml` and `rollback.yml` push metadata straight to `master` with `GITHUB_TOKEN` (see CD-011): allow `github-actions[bot]` to bypass the ruleset, or those pushes fail.
+
+### 4. Check it
+
+`repository_dispatch` and the manual button only use the workflow files on `master`, so merge this change first.
+
+1. Manual run: Actions → **Update ppd image (auto PR)** → Run workflow with an existing tag. A PR `deploy(<app>/ppd): → X.Y.Z` from `auto-ppd/<app>`, authored by `<app-slug>[bot]`, appears and the PR checks start.
+2. Run it again with another existing tag: the **same** PR now shows the new tag.
+3. Merge to `master` in the app repo: the app run shows "Requested ppd PR" and the PR here is opened or updated with no manual edit.
+4. Token scope: the App's installation page lists only `leetcode-cd`. A token it creates answers 404 for `gh api repos/Ditmar/api-leetcode`.
+
+Local check of the edit (changes your working copy, revert with `git checkout apps/`):
+
+```bash
+bash scripts/update-ppd-image.sh api-leetcode ditmar/api-leetcode:0.2.0 "test"
+bash tests/test-update-ppd-image.sh
+```
 
 ---
 
@@ -416,13 +576,15 @@ secrets or real calls to Railway or Docker Hub.
 | Deploy did not start after merging                                | The PR did not modify `apps/**/ppd.json` or `apps/**/prod.json`.                      |
 | Image validation fails                                            | The tag does not exist on Docker Hub, or it is `latest`. Check the spelling.          |
 | Image is private and validation is skipped or fails               | The workflows do not pass Docker Hub credentials. Make the image public.              |
+| No ppd PR after an app merge                                       | App not installed on `leetcode-cd`, `CD_APP_CLIENT_ID` / `CD_APP_PRIVATE_KEY` missing in the app repo, or no `request-ppd` job. Check both runs. |
+| ppd PR opened but no checks run                                   | The PR was made with `GITHUB_TOKEN`. `update-ppd.yml` must use the App token (or `CD_REPO_TOKEN`). |
 | Promote workflow cannot open the PR                               | Enable "Allow GitHub Actions to create and approve pull requests" (see setup step 3). |
 | Workflow is green but the app is down or still on the old version | The run only requests the deploy. Check the deployment status and logs in Railway.    |
 | Rollback restored the same image                                  | `strategy=git-history` picked the current image. Run it again with `manual-tag`.      |
 
 ## Known limitations
 
-- The app repositories do not update this repo; the `image` edit is manual (CD-008).
+- CD-008 needs one wiring step in each app repo (the `request-ppd` job) and the GitHub App credentials; without them the ppd edit is still manual.
 - `rollback.yml` deploys first and pushes to `master` directly, without a PR (CD-011).
 - `promote.yml` does not skip a promotion when `prod` already has the same image; it opens a PR anyway.
 - `validate-image.sh` continues if Docker Hub answers with an unexpected status or if `curl` / `jq` are missing.
