@@ -395,3 +395,104 @@ fi
 pass "missing image-verification tool fails closed"
 
 printf 'All CD-009 tests passed.\n'
+
+# ── CD-016: Environment isolation and promotion tests ────────
+
+create_dev_config() {
+  local environment_id="$1"
+
+  cp "$CASE_DIR/apps/api-leetcode/ppd.json" \
+     "$CASE_DIR/apps/api-leetcode/dev.json"
+
+  edit_json apps/api-leetcode/dev.json \
+    ".environment = \"dev\" |
+     .railwayEnvironment = \"dev\" |
+     .railwayEnvironmentId = \"$environment_id\" |
+     .image = \"ditmar/api-leetcode:1.2.3\" |
+     del(.imageDigest)"
+}
+
+expect_dev_id_conflict() {
+  local environment="$1"
+  local output
+
+  if output="$(run_in_case bash scripts/validate-configs.sh "$BASE_SHA" 2>&1)"; then
+    fail "CD-016: duplicate dev and $environment IDs were accepted"
+  fi
+
+  [[ "$output" == *"field 'railwayEnvironmentId' must differ from '$environment'"* ]] ||
+    fail "CD-016: expected isolation error was not reported"
+
+  pass "CD-016: duplicate dev and $environment IDs are rejected"
+}
+
+new_case
+create_dev_config "11111111-1111-4111-8111-111111111111"
+commit_config_changes
+
+run_in_case bash scripts/validate-configs.sh "$BASE_SHA" ||
+  fail "CD-016: isolated dev configuration was rejected"
+
+pass "CD-016: isolated dev configuration is accepted"
+
+for other_environment in ppd prod; do
+  new_case
+
+  other_id="$(jq -r '.railwayEnvironmentId' \
+    "$CASE_DIR/apps/api-leetcode/$other_environment.json")"
+
+  create_dev_config "$other_id"
+  commit_config_changes
+
+  expect_dev_id_conflict "$other_environment"
+done
+
+new_case
+edit_json apps/api-leetcode/prod.json \
+  '.railwayEnvironmentId = "a1234567-b123-4123-8123-c123456789ab"'
+
+create_dev_config "A1234567-B123-4123-8123-C123456789AB"
+commit_config_changes
+
+expect_dev_id_conflict prod
+
+# Environment promotion policy
+
+new_case
+run_in_case bash -c '
+  source scripts/environment-policy.sh
+  [[ "$(next_promotion_environment dev)" == "ppd" ]] &&
+  [[ "$(next_promotion_environment ppd)" == "prod" ]] &&
+  ! next_promotion_environment prod &&
+  ! next_promotion_environment invalid
+' || fail "invalid environment promotion policy"
+
+pass "CD-016: promotion chain dev -> ppd -> prod"
+
+new_case
+expect_failure "CD-016: direct dev to prod promotion is rejected" \
+  run_in_case bash scripts/promote.sh api-leetcode dev prod
+
+expect_failure "CD-016: reverse promotion is rejected" \
+  run_in_case bash scripts/promote.sh api-leetcode prod ppd
+
+new_case
+create_dev_config "11111111-1111-4111-8111-111111111111"
+
+run_in_case env AUTO_CONFIRM=true \
+  bash scripts/promote.sh api-leetcode dev ppd ||
+  fail "CD-016: dev to ppd promotion failed"
+
+[[ "$(jq -r '.image' "$CASE_DIR/apps/api-leetcode/ppd.json")" == "ditmar/api-leetcode:1.2.3" ]] ||
+  fail "CD-016: ppd image was not updated"
+
+pass "CD-016: dev to ppd promotion updates target image"
+
+edit_json apps/api-leetcode/dev.json \
+  '.image = "ditmar/api-leetcode:1.2.4-beta.1"'
+
+expect_failure "CD-016: incompatible prerelease promotion is rejected" \
+  run_in_case env AUTO_CONFIRM=true \
+  bash scripts/promote.sh api-leetcode dev ppd
+
+printf 'All CD-016 isolation and promotion tests passed.\n'

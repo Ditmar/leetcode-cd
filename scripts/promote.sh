@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # promote.sh — Promueve la imagen de un ambiente al siguiente en la cadena.
-# Cadena de promoción: ppd → prod
+# Cadena de promoción: dev → ppd → prod
 #
 # Uso: ./promote.sh <app> <from-env> <to-env>
 # Ejemplo: ./promote.sh my-app ppd prod
@@ -24,15 +24,14 @@ log_step()  { echo -e "\n${BOLD}▶ $*${NC}"; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# ── Cadena de promoción válida ───────────────────────────────────────────────
-declare -A PROMOTION_CHAIN
-PROMOTION_CHAIN=( ["ppd"]="prod" )
+# ── Política compartida de promoción ─────────────────────────────────────────
+source "$SCRIPT_DIR/environment-policy.sh"
 
 # ── Validar argumentos ───────────────────────────────────────────────────────
 if [[ $# -lt 3 ]]; then
   log_error "Uso: $0 <app> <from-env> <to-env>"
   log_error "Ejemplo: $0 my-app ppd prod"
-  log_error "Cadena válida: ppd → prod"
+  log_error "Cadena válida: dev → ppd → prod"
   exit 1
 fi
 
@@ -41,10 +40,9 @@ FROM_ENV="$2"
 TO_ENV="$3"
 
 # Validar que la promoción sea en la dirección correcta
-EXPECTED_TARGET="${PROMOTION_CHAIN[$FROM_ENV]:-}"
-if [[ -z "$EXPECTED_TARGET" ]]; then
+if ! EXPECTED_TARGET="$(next_promotion_environment "$FROM_ENV")"; then
   log_error "'$FROM_ENV' no es un ambiente origen válido."
-  log_error "Ambiente origen válido: ppd"
+  log_error "Ambientes origen válidos: dev, ppd"
   exit 1
 fi
 
@@ -79,11 +77,9 @@ log_info "Imagen en $FROM_ENV: $SOURCE_IMAGE"
 log_info "Fue desplegada: $SOURCE_DEPLOYED_AT"
 log_info "Commit: $SOURCE_COMMIT"
 
-# ── Guardia: bloquear 'latest' en promociones hacia ppd/prod ─────────────────
-IMAGE_TAG="${SOURCE_IMAGE##*:}"
-if [[ "$IMAGE_TAG" == "latest" && ("$TO_ENV" == "ppd" || "$TO_ENV" == "prod") ]]; then
-  log_error "No se puede promover el tag 'latest' a '$TO_ENV'."
-  log_error "Asegúrate de que $FROM_ENV usa un tag semántico concreto."
+# ── Validar compatibilidad de la imagen con el ambiente destino ─────────────
+if ! bash "$SCRIPT_DIR/validate-pr-image.sh" --format-only "$TO_ENV" "$SOURCE_IMAGE"; then
+  log_error "La imagen no es compatible con el ambiente '$TO_ENV'."
   exit 1
 fi
 

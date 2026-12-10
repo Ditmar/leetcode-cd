@@ -64,7 +64,7 @@ leetcode-cd/
 ├── scripts/
 │   ├── deploy-railway.sh         ← Updates the image in Railway and triggers the deploy
 │   ├── validate-image.sh         ← Checks that the Docker image exists
-│   └── promote.sh                ← Local helper to promote ppd → prod
+│   └── promote.sh                ← Local helper for dev → ppd → prod promotions
 │
 └── .github/workflows/
     ├── deploy.yml                ← Runs when ppd.json / prod.json change on master
@@ -209,9 +209,9 @@ Needs `RAILWAY_API_TOKEN`. Optional: `DRY_RUN=true`, `SKIP_IMAGE_VALIDATION=true
 
 ---
 
-## Slide 9: Promotion (ppd → prod)
+## Slide 9: Promotion (dev → ppd → prod)
 
-The only valid promotion is `ppd → prod`. There are two ways:
+The supported promotion chain is `dev → ppd → prod`. There are two ways:
 
 ### promote.yml (recommended)
 
@@ -233,7 +233,7 @@ Only edits `prod.json` locally and shows a diff. **You** commit and open the PR.
 
 ### Protections
 
-- No environment jumps, only `ppd → prod` (script and workflow)
+- Only `dev → ppd` and `ppd → prod` are allowed. No environment jumps or reverse promotions.
 - `latest` is blocked (script and workflow)
 - **Only `promote.sh`:** stops without changes if `prod` already runs the same image, and asks for confirmation (or `AUTO_CONFIRM=true`)
 - **`promote.yml` does not check for the same image:** it still rewrites `deployedAt` / `notes`, opens a PR, and merging it redeploys the same image. Compare first:
@@ -414,7 +414,7 @@ AUTO_CONFIRM=true bash scripts/promote.sh leetcode-spa ppd prod
 │                                                          │
 │  JSON in git  →  PR  →  merge to master  →  auto deploy  │
 │                                                          │
-│  ppd → prod   (only forward, no jumps)                   │
+│  dev → ppd → prod   (only forward, no jumps)                   │
 │                                                          │
 │  Secrets: Railway Dashboard and GitHub Secrets (not git) │
 │  Approvals: GitHub Environments (ppd and prod)           │
