@@ -34,3 +34,7 @@ jobs:
       - name: Run isolated CD-004 tests
         shell: bash
         run: bash tests/test-deploy-railway.sh
+
+      - name: Test validate-image script
+        shell: bash
+        run: bash tests/test-validate-image.sh

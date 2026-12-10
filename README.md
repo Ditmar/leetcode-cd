@@ -2,9 +2,13 @@
 
 > **Core principle:** the desired state lives in this repo. A merge to `master` that changes `apps/<app>/ppd.json` or `apps/<app>/prod.json` **is** a deployment.
 
+> **Deploying or handling an incident?** Read the [runbook](docs/runbook.md): deploy, roll back, read logs, rotate secrets and who to call.
+
 ---
 
 ## Architecture
+
+See the [architecture overview](https://github.com/Ditmar/leetcode-spa/blob/master/docs/architecture.md) for how the SPA, the API and this deployment repository fit together. The diagram below shows only the deployment flow.
 
 ```
 ┌─────────────────────┐   build + push     ┌──────────────────────────┐
@@ -63,6 +67,9 @@ leetcode-cd/
 │   ├── deploy-railway.sh         ← Updates the image in Railway and triggers the deploy
 │   ├── validate-image.sh         ← Checks that the Docker image exists on Docker Hub
 │   └── promote.sh                ← Prepares a ppd → prod promotion locally
+│
+├── docs/
+│   └── runbook.md                ← Runbook for deploys and incidents
 │
 ├── .github/
 │   └── workflows/
@@ -151,9 +158,9 @@ These suites use local mocks; they do not prove a real GitHub Actions run and do
 | ---------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `RAILWAY_API_TOKEN`                      | `deploy.yml`, `rollback.yml`                | Railway API token (Railway → Account Settings → Tokens). Required.                                              |
 | `GITHUB_TOKEN` | `deploy.yml`, `promote.yml`, `rollback.yml` | Provided automatically by GitHub: checkout, pushes to `master`, and branch and PR creation in `promote.yml`. |
-| `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | None today                                  | Read by `validate-image.sh` for private images, but **the workflows do not pass them**. Keep the images public. |
 | `SMOKE_TEST_AUTOMATION_TOKEN`             | `deploy.yml`                                | Random secret shared with the API's Railway runtime to authorize temporary smoke accounts and cleanup.        |
 | `SMOKE_DIAGNOSTICS_TOKEN`                 | `deploy.yml`                                | Random secret shared with the SPA's Railway runtime to authorize production `/sysinfo` diagnostics.             |
+| `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | `deploy.yml`, `rollback.yml`                | Optional. Passed to `validate-image.sh` for private Docker Hub repositories and higher rate limits. |
 
 ### 2. GitHub Environments (for approvals)
 
@@ -174,7 +181,7 @@ Settings → Actions → General → **Allow GitHub Actions to create and approv
 - **`jq`** and **`curl`**
 - **`git`**
 - **`gh`** (GitHub CLI), authenticated with `gh auth login`, only for the examples that open a PR
-- Docker is optional: `validate-image.sh` falls back to the Docker Hub API
+- Docker is not required: `validate-image.sh` queries the Docker Hub Registry API directly with `curl` and `jq`
 
 The scripts are stored in git without the executable bit (mode 100644), so every example runs them with `bash scripts/<name>.sh`. No `chmod` is needed.
 
@@ -320,7 +327,7 @@ gh pr create --base master
 The workflow validates the target image, updates the JSON, requests the deploy to Railway and **commits straight to `master`** (no PR). As with any deploy, [verify it in Railway](#how-do-i-verify-a-deployment).
 
 - `manual-tag` keeps the current image name and swaps only the tag.
-- `git-history` takes the second most recent commit that touched the file. Deploy metadata commits also touch it, so it may pick the image that is already running. Read the "Rollback plan" step before relying on it.
+- `git-history` looks in the history of the file for the newest image that is different from the one running now, in the same Docker repository. It skips an image that an earlier rollback already went away from (`scripts/find-previous-image.sh`). It can still pick a version that was never healthy, so read the "Show rollback plan" step before relying on it.
 
 The rollback commit is pushed with `scripts/git-push-with-retry.sh`. The push uses the `GITHUB_TOKEN` and the commit message ends with `[skip ci]`, so it does not trigger `deploy.yml` again. If the push fails, Railway already runs the rollback image but `master` still shows the old one: fix the JSON with a PR (manual option below).
 
@@ -446,7 +453,7 @@ secrets or real calls to Railway or Docker Hub.
 | `Config de origen no encontrado`                                  | The `app` name is wrong. It must match a folder in `apps/`.                           |
 | Deploy did not start after merging                                | The PR did not modify `apps/**/ppd.json` or `apps/**/prod.json`.                      |
 | Image validation fails                                            | The tag does not exist on Docker Hub, or it is `latest`. Check the spelling.          |
-| Image is private and validation is skipped or fails               | The workflows do not pass Docker Hub credentials. Make the image public.              |
+| Image is private and validation fails                             | Configure the `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` GitHub Secrets (or make the image public). |
 | Promote workflow cannot open the PR                               | Enable "Allow GitHub Actions to create and approve pull requests" (see setup step 3). |
 | Workflow is green but the app is down or still on the old version | The run only requests the deploy. Check the deployment status and logs in Railway.    |
 | Rollback restored the same image                                  | `strategy=git-history` picked the current image. Run it again with `manual-tag`.      |
@@ -456,7 +463,6 @@ secrets or real calls to Railway or Docker Hub.
 - The app repositories do not update this repo; the `image` edit is manual (CD-008).
 - `rollback.yml` deploys first and pushes to `master` directly, without a PR (CD-011).
 - `promote.yml` does not skip a promotion when `prod` already has the same image; it opens a PR anyway.
-- `validate-image.sh` continues if Docker Hub answers with an unexpected status or if `curl` / `jq` are missing.
 - `deploy-railway.sh` requests the Railway deploy and finishes; it does not wait for the result or run a health check.
 
 
