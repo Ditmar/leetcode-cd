@@ -197,42 +197,15 @@ if [[ "$HEALTH_URL_IS_PLACEHOLDER" == "true" ]]; then
   exit 1
 fi
 
-# ── Resolver digest inmutable y metadatos OCI (CD-013) ───────────────────────
-# Convive con CD-005 sin tocar validate-image.sh: reutiliza IMAGE_DIGEST si ya
-# fue resuelto y extrae org.opencontainers.image.revision / .version vía Registry v2.
+# ── Preparar referencia de despliegue con digest de CD-005 (CD-013) ──────────
 DIGEST_PATTERN='^sha256:[0-9a-f]{64}$'
 IMAGE_DIGEST="$(printf '%s' "${IMAGE_DIGEST:-}" | tr -d '\r')"
 APP_COMMIT_SHA=""
 APP_VERSION=""
 APP_COMMIT_TO_WRITE=""
 DEPLOY_IMAGE="$IMAGE"
-
-if [[ "${SKIP_IMAGE_VALIDATION:-false}" != "true" || "$TARGET_ENV" == "prod" || "$TARGET_ENV" == "ppd" ]]; then
-  METADATA_HELPER="${IMAGE_METADATA_SCRIPT:-$SCRIPT_DIR/read-image-metadata.sh}"
-  if [[ -f "$METADATA_HELPER" ]]; then
-    if IMAGE_METADATA_JSON=$(bash "$METADATA_HELPER" "$IMAGE" "$IMAGE_DIGEST"); then
-      META_DIGEST=$(printf '%s\n' "$IMAGE_METADATA_JSON" | jq -r '.imageDigest // empty' | tr -d '\r')
-      APP_COMMIT_SHA=$(printf '%s\n' "$IMAGE_METADATA_JSON" | jq -r '.appCommitSha // empty' | tr -d '\r')
-      APP_VERSION=$(printf '%s\n' "$IMAGE_METADATA_JSON" | jq -r '.appVersion // empty' | tr -d '\r')
-
-      if [[ "$META_DIGEST" =~ $DIGEST_PATTERN ]]; then
-        IMAGE_DIGEST="$META_DIGEST"
-      fi
-
-      IMAGE_TAG="${IMAGE##*:}"
-      if [[ -n "$APP_VERSION" && "$APP_VERSION" != "$IMAGE_TAG" ]]; then
-        log_warn "La etiqueta OCI org.opencontainers.image.version ($APP_VERSION) difiere del tag de la imagen ($IMAGE_TAG)."
-      fi
-      if [[ -z "$APP_COMMIT_SHA" ]]; then
-        log_warn "La imagen $IMAGE no expone org.opencontainers.image.revision; se registrará commitSha='unknown'."
-      fi
-    else
-      log_warn "No se pudieron leer metadatos OCI desde Docker Hub para $IMAGE; se continúa con la información disponible."
-    fi
-  fi
-fi
-
 DEPLOY_BY_DIGEST="${DEPLOY_BY_DIGEST:-false}"
+
 if [[ "$IMAGE_DIGEST" =~ $DIGEST_PATTERN ]]; then
   log_info "Digest verificado en Docker Hub: $IMAGE_DIGEST"
   if [[ "$DEPLOY_BY_DIGEST" == "true" ]]; then
@@ -592,6 +565,27 @@ log_ok "Health check exitoso → $HEALTH_URL"
 
 # ── Paso 3: Registrar metadatos del deploy ────────────────────────────────────
 log_step "Registrando metadatos del despliegue"
+
+# Leer etiquetas OCI (revision/version) reutilizando IMAGE_DIGEST de CD-005 sin repetir HEAD.
+if [[ -n "$IMAGE_DIGEST" ]]; then
+  METADATA_HELPER="${IMAGE_METADATA_SCRIPT:-$SCRIPT_DIR/read-image-metadata.sh}"
+  if [[ -f "$METADATA_HELPER" ]]; then
+    if IMAGE_METADATA_JSON=$(bash "$METADATA_HELPER" "$IMAGE" "$IMAGE_DIGEST"); then
+      APP_COMMIT_SHA=$(printf '%s\n' "$IMAGE_METADATA_JSON" | jq -r '.appCommitSha // empty' | tr -d '\r')
+      APP_VERSION=$(printf '%s\n' "$IMAGE_METADATA_JSON" | jq -r '.appVersion // empty' | tr -d '\r')
+
+      IMAGE_TAG="${IMAGE##*:}"
+      if [[ -n "$APP_VERSION" && "$APP_VERSION" != "$IMAGE_TAG" ]]; then
+        log_warn "La etiqueta OCI org.opencontainers.image.version ($APP_VERSION) difiere del tag de la imagen ($IMAGE_TAG)."
+      fi
+      if [[ -z "$APP_COMMIT_SHA" ]]; then
+        log_warn "La imagen $IMAGE no expone org.opencontainers.image.revision; se registrará commitSha='unknown'."
+      fi
+    else
+      log_warn "No se pudieron leer metadatos OCI desde Docker Hub para $IMAGE; se continúa con la información disponible."
+    fi
+  fi
+fi
 
 DEPLOYED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 DEPLOYED_BY="${GITHUB_ACTOR:-manual}"
