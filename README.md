@@ -163,6 +163,7 @@ Each `apps/<app>/<env>.json` describes the desired state of one deployment:
   "app": "api-leetcode",
   "environment": "ppd",
   "image": "ditmar/api-leetcode:X.Y.Z",
+  "imageDigest": "sha256:<64-hex>",
   "railwayProject": "leetcode",
   "railwayProjectId": "xxxx",
   "railwayEnvironment": "ppd",
@@ -171,7 +172,8 @@ Each `apps/<app>/<env>.json` describes the desired state of one deployment:
   "railwayServiceId": "xxxx",
   "deployedAt": "YYYY-MM-DDTHH:MM:SSZ",
   "deployedBy": "<github-user>",
-  "commitSha": "<short-sha>",
+  "commitSha": "<app-commit-sha>",
+  "cdCommitSha": "<cd-short-sha>",
   "notes": "Free text about this deployment"
 }
 ```
@@ -180,7 +182,10 @@ Each `apps/<app>/<env>.json` describes the desired state of one deployment:
 
 - `image` must never be `latest` in `ppd` or `prod`.
 - In deployment PRs, only change `image` (and optionally `notes`).
-- `deployedAt`, `deployedBy` and `commitSha` are updated automatically. `commitSha` is the commit of **this repo** that triggered the deploy, not the app's source commit. `pending` means the pipeline never deployed it.
+- `deployedAt`, `deployedBy`, `commitSha`, `cdCommitSha` (optional) and `imageDigest` (optional) are updated automatically by `scripts/deploy-railway.sh`.
+  - `commitSha` is the **application source commit** read from the image's OCI label `org.opencontainers.image.revision` (`unknown` if the image does not include that label yet; `pending` is temporarily accepted on legacy files that have not been deployed yet).
+  - `cdCommitSha` is the short commit SHA of **this CD repo** that triggered the deploy.
+  - `imageDigest` stores the verified `sha256:<64 hex>` manifest digest from Docker Hub. By default (`DEPLOY_BY_DIGEST=false`), `deploy-railway.sh` sends the `repo:tag` reference to Railway; set `DEPLOY_BY_DIGEST=true` (opt-in until verified in a live `ppd` run) to send `<repo>@<imageDigest>` instead.
 - The `railway*` fields identify the Railway project, environment and service. They are set once.
 
 ---
@@ -484,6 +489,7 @@ Additional validation rules include:
 - `deployedAt` must contain a valid ISO-8601 timestamp.
 - Unexpected JSON fields are rejected.
 - The optional `imageDigest` field must use `sha256:` followed by exactly 64 lowercase hexadecimal characters.
+- `commitSha` must be a 7–40 lowercase hexadecimal application commit SHA, `unknown`, or legacy `pending`; the optional `cdCommitSha` field must be a 7–40 lowercase hexadecimal CD commit SHA or `unknown`.
 
 #### Protected infrastructure fields
 
@@ -496,7 +502,8 @@ For existing deployment configurations, only the following fields may be modifie
 | `notes` | Deployment notes |
 | `deployedAt` | Deployment timestamp |
 | `deployedBy` | Deployment actor |
-| `commitSha` | Associated source commit |
+| `commitSha` | Application source commit (from OCI `revision` label) |
+| `cdCommitSha` | Optional short commit SHA of this CD repository |
 
 All other fields are protected from modification, including Railway project, environment, and service identifiers.
 

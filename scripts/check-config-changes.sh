@@ -2,7 +2,7 @@
 set -euo pipefail
 
 readonly BASE_SHA="${1:-}"
-readonly MUTABLE_FIELDS='del(.image, .imageDigest, .notes, .deployedAt, .deployedBy, .commitSha)'
+readonly MUTABLE_FIELDS='del(.image, .imageDigest, .notes, .deployedAt, .deployedBy, .commitSha, .cdCommitSha)'
 
 errors=0
 temp_dir=""
@@ -53,7 +53,7 @@ check_changed_config() {
     return
   fi
 
-  error "$file" "protected infrastructure fields changed; only image, imageDigest, notes, deployedAt, deployedBy, and commitSha may change"
+  error "$file" "protected infrastructure fields changed; only image, imageDigest, notes, deployedAt, deployedBy, commitSha, and cdCommitSha may change"
 }
 
 main() {

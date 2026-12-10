@@ -9,6 +9,7 @@
 # Variables opcionales:
 #   SKIP_IMAGE_VALIDATION=true  — Omitir validación fuera de prod/ppd (no recomendado)
 #   DRY_RUN=true                — Simular despliegue sin ejecutar
+#   DEPLOY_BY_DIGEST=true       — Enviar repo@sha256:... a Railway en lugar de repo:tag (opt-in hasta validar en Railway)
 
 set -euo pipefail
 
@@ -166,6 +167,12 @@ write_step_summary() {
 | Health Check | \`${health_result}\` |
 EOF
 
+  if [[ -n "${IMAGE_DIGEST:-}" ]]; then
+    printf "| Image Digest | \`%s\` |\n" "$IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+  fi
+  if [[ -n "${APP_COMMIT_TO_WRITE:-}" ]]; then
+    printf "| App Commit | \`%s\` |\n" "$APP_COMMIT_TO_WRITE" >> "$GITHUB_STEP_SUMMARY"
+  fi
   if [[ -n "$rollback_result" ]]; then
     printf "| Auto-Rollback | \`%s\` |\n" "$rollback_result" >> "$GITHUB_STEP_SUMMARY"
   fi
@@ -188,6 +195,29 @@ if [[ "$HEALTH_URL_IS_PLACEHOLDER" == "true" ]]; then
   log_error "healthUrl usa un dominio placeholder ($HEALTH_URL). Reemplázalo con el dominio real de Railway antes de desplegar."
   write_step_summary "N/A" "CONFIG_ERROR" "SKIPPED"
   exit 1
+fi
+
+# ── Preparar referencia de despliegue con digest de CD-005 (CD-013) ──────────
+DIGEST_PATTERN='^sha256:[0-9a-f]{64}$'
+IMAGE_DIGEST="$(printf '%s' "${IMAGE_DIGEST:-}" | tr -d '\r')"
+APP_COMMIT_SHA=""
+APP_VERSION=""
+APP_COMMIT_TO_WRITE=""
+DEPLOY_IMAGE="$IMAGE"
+DEPLOY_BY_DIGEST="${DEPLOY_BY_DIGEST:-false}"
+
+if [[ "$IMAGE_DIGEST" =~ $DIGEST_PATTERN ]]; then
+  log_info "Digest verificado en Docker Hub: $IMAGE_DIGEST"
+  if [[ "$DEPLOY_BY_DIGEST" == "true" ]]; then
+    IMAGE_REPO="${IMAGE%:*}"
+    DEPLOY_IMAGE="${IMAGE_REPO}@${IMAGE_DIGEST}"
+    log_info "Despliegue por digest habilitado (DEPLOY_BY_DIGEST=true): $DEPLOY_IMAGE"
+  else
+    DEPLOY_IMAGE="$IMAGE"
+  fi
+else
+  IMAGE_DIGEST=""
+  DEPLOY_IMAGE="$IMAGE"
 fi
 
 RAILWAY_API="${RAILWAY_API:-https://backboard.railway.app/graphql/v2}"
@@ -364,7 +394,7 @@ attempt_prod_auto_rollback() {
     return 0
   fi
 
-  if [[ "$PREVIOUS_IMAGE" == "$IMAGE" ]]; then
+  if [[ "$PREVIOUS_IMAGE" == "$DEPLOY_IMAGE" || "$PREVIOUS_IMAGE" == "$IMAGE" ]]; then
     AUTO_ROLLBACK_RESULT="SKIPPED (same image)"
     log_warn "La imagen previa en Railway ($PREVIOUS_IMAGE) coincide con la actual; se omite auto-rollback."
     return 0
@@ -411,13 +441,13 @@ fi
 # ── Paso 1: Actualizar la imagen del servicio ────────────────────────────────
 log_step "Actualizando imagen del servicio en Railway"
 
-if ! update_service_image "$IMAGE"; then
+if ! update_service_image "$DEPLOY_IMAGE"; then
   log_error "Falló la actualización de imagen del servicio."
   write_step_summary "N/A" "UPDATE_FAILED" "SKIPPED"
   exit 1
 fi
 
-log_ok "Imagen actualizada → $IMAGE"
+log_ok "Imagen actualizada → $DEPLOY_IMAGE (tag: $IMAGE)"
 
 # ── Paso 2: Disparar el deploy ───────────────────────────────────────────────
 log_step "Disparando deploy en Railway"
@@ -536,18 +566,52 @@ log_ok "Health check exitoso → $HEALTH_URL"
 # ── Paso 3: Registrar metadatos del deploy ────────────────────────────────────
 log_step "Registrando metadatos del despliegue"
 
+# Leer etiquetas OCI (revision/version) reutilizando IMAGE_DIGEST de CD-005 sin repetir HEAD.
+if [[ -n "$IMAGE_DIGEST" ]]; then
+  METADATA_HELPER="${IMAGE_METADATA_SCRIPT:-$SCRIPT_DIR/read-image-metadata.sh}"
+  if [[ -f "$METADATA_HELPER" ]]; then
+    if IMAGE_METADATA_JSON=$(bash "$METADATA_HELPER" "$IMAGE" "$IMAGE_DIGEST"); then
+      APP_COMMIT_SHA=$(printf '%s\n' "$IMAGE_METADATA_JSON" | jq -r '.appCommitSha // empty' | tr -d '\r')
+      APP_VERSION=$(printf '%s\n' "$IMAGE_METADATA_JSON" | jq -r '.appVersion // empty' | tr -d '\r')
+
+      IMAGE_TAG="${IMAGE##*:}"
+      if [[ -n "$APP_VERSION" && "$APP_VERSION" != "$IMAGE_TAG" ]]; then
+        log_warn "La etiqueta OCI org.opencontainers.image.version ($APP_VERSION) difiere del tag de la imagen ($IMAGE_TAG)."
+      fi
+      if [[ -z "$APP_COMMIT_SHA" ]]; then
+        log_warn "La imagen $IMAGE no expone org.opencontainers.image.revision; se registrará commitSha='unknown'."
+      fi
+    else
+      log_warn "No se pudieron leer metadatos OCI desde Docker Hub para $IMAGE; se continúa con la información disponible."
+    fi
+  fi
+fi
+
 DEPLOYED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 DEPLOYED_BY="${GITHUB_ACTOR:-manual}"
-COMMIT_SHA="${GITHUB_SHA:-unknown}"
-COMMIT_SHA_SHORT="${COMMIT_SHA:0:7}"
+CD_COMMIT_SHA="${GITHUB_SHA:-unknown}"
+CD_COMMIT_SHA_LOWER="$(printf '%s' "$CD_COMMIT_SHA" | tr '[:upper:]' '[:lower:]')"
+if [[ "$CD_COMMIT_SHA_LOWER" =~ ^[0-9a-f]{7,40}$ ]]; then
+  CD_COMMIT_SHA_SHORT="${CD_COMMIT_SHA_LOWER:0:7}"
+else
+  CD_COMMIT_SHA_SHORT="unknown"
+fi
+
+APP_COMMIT_TO_WRITE="unknown"
+if [[ -n "$APP_COMMIT_SHA" && "$APP_COMMIT_SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+  APP_COMMIT_TO_WRITE="$(printf '%s' "$APP_COMMIT_SHA" | tr '[:upper:]' '[:lower:]')"
+elif [[ -n "$APP_COMMIT_SHA" ]]; then
+  log_warn "org.opencontainers.image.revision no es un SHA hexadecimal válido ('$APP_COMMIT_SHA'); se usará 'unknown'."
+fi
 
 # Actualizar el JSON con los nuevos metadatos (in-place via tmp file)
 TEMP_FILE=$(mktemp)
 jq --arg ts "$DEPLOYED_AT" \
    --arg by "$DEPLOYED_BY" \
-   --arg sha "$COMMIT_SHA_SHORT" \
+   --arg app_sha "$APP_COMMIT_TO_WRITE" \
+   --arg cd_sha "$CD_COMMIT_SHA_SHORT" \
    --arg digest "$IMAGE_DIGEST" \
-   '.deployedAt = $ts | .deployedBy = $by | .commitSha = $sha
+   '.deployedAt = $ts | .deployedBy = $by | .commitSha = $app_sha | .cdCommitSha = $cd_sha
     | if $digest == "" then del(.imageDigest) else .imageDigest = $digest end' \
    "$CONFIG_FILE" > "$TEMP_FILE"
 mv "$TEMP_FILE" "$CONFIG_FILE"
@@ -561,11 +625,16 @@ echo ""
 echo -e "${GREEN}╔══════════════════════════════════════════════════╗${NC}"
 echo -e "${GREEN}║           DESPLIEGUE COMPLETADO                  ║${NC}"
 echo -e "${GREEN}╠══════════════════════════════════════════════════╣${NC}"
-echo -e "${GREEN}║${NC} App:       $APP"
-echo -e "${GREEN}║${NC} Imagen:    $IMAGE"
-echo -e "${GREEN}║${NC} Ambiente:  $ENVIRONMENT"
-echo -e "${GREEN}║${NC} Deploy ID: $DEPLOYMENT_ID"
-echo -e "${GREEN}║${NC} Health:    $HEALTH_RESULT ($HEALTH_URL)"
-echo -e "${GREEN}║${NC} Deploy by: $DEPLOYED_BY"
-echo -e "${GREEN}║${NC} Fecha:     $DEPLOYED_AT"
+echo -e "${GREEN}║${NC} App:        $APP"
+echo -e "${GREEN}║${NC} Imagen:     $IMAGE"
+if [[ -n "$IMAGE_DIGEST" ]]; then
+echo -e "${GREEN}║${NC} Digest:     $IMAGE_DIGEST"
+fi
+echo -e "${GREEN}║${NC} App Commit: $APP_COMMIT_TO_WRITE"
+echo -e "${GREEN}║${NC} CD Commit:  $CD_COMMIT_SHA_SHORT"
+echo -e "${GREEN}║${NC} Ambiente:   $ENVIRONMENT"
+echo -e "${GREEN}║${NC} Deploy ID:  $DEPLOYMENT_ID"
+echo -e "${GREEN}║${NC} Health:     $HEALTH_RESULT ($HEALTH_URL)"
+echo -e "${GREEN}║${NC} Deploy by:  $DEPLOYED_BY"
+echo -e "${GREEN}║${NC} Fecha:      $DEPLOYED_AT"
 echo -e "${GREEN}╚══════════════════════════════════════════════════╝${NC}"

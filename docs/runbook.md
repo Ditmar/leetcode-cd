@@ -180,7 +180,7 @@ git push -u origin HEAD
 gh pr create --base master
 ```
 
-Do not restore the whole old file with `git checkout <sha> -- <file>`. Old versions of the file can miss fields that were added later (for example `healthUrl`). Then the PR check `check-config-changes.sh` fails, because only `image`, `imageDigest`, `notes`, `deployedAt`, `deployedBy` and `commitSha` may change, and `deploy-railway.sh` stops.
+Do not restore the whole old file with `git checkout <sha> -- <file>`. Old versions of the file can miss fields that were added later (for example `healthUrl`). Then the PR check `check-config-changes.sh` fails, because only `image`, `imageDigest`, `notes`, `deployedAt`, `deployedBy`, `commitSha` and `cdCommitSha` may change, and `deploy-railway.sh` stops.
 
 Get it approved and merged. The merge deploys the old image.
 
