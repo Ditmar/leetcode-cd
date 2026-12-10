@@ -116,6 +116,35 @@ validate_railway_ids() {
   done
 }
 
+validate_dev_environment_isolation() {
+  local file="$1"
+  local dev_id
+  local other_environment
+  local other_file
+  local other_id
+
+  [[ "${file##*/}" == "dev.json" ]] || return 0
+
+  dev_id="$(jq -r '.railwayEnvironmentId // empty' "$file")"
+  [[ "$dev_id" =~ $UUID_PATTERN ]] || return 0
+
+  for other_environment in ppd prod; do
+    other_file="${file%/*}/${other_environment}.json"
+
+    [[ -f "$other_file" ]] || continue
+
+    if ! other_id="$(jq -er '.railwayEnvironmentId | select(type == "string")' "$other_file" 2>/dev/null)"; then
+      continue
+    fi
+
+    if [[ "${dev_id,,}" == "${other_id,,}" ]]; then
+      error "$file" "field 'railwayEnvironmentId' must differ from '$other_environment'"
+    fi
+  done
+
+  return 0
+}
+
 validate_metadata() {
   local file="$1"
   local deployed_at
@@ -188,6 +217,7 @@ main() {
     validate_required_fields "$file"
     validate_environment_and_app "$file"
     validate_railway_ids "$file"
+    validate_dev_environment_isolation "$file"
     validate_metadata "$file"
     validate_image_format "$file"
   done
