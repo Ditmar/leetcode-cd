@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly ALLOWED_KEYS='["app","environment","image","railwayProject","railwayProjectId","railwayEnvironment","railwayEnvironmentId","railwayService","railwayServiceId","deployedAt","deployedBy","commitSha","notes","imageDigest","healthUrl"]'
+readonly ALLOWED_KEYS='["app","environment","image","railwayProject","railwayProjectId","railwayEnvironment","railwayEnvironmentId","railwayService","railwayServiceId","deployedAt","deployedBy","commitSha","notes","imageDigest","healthUrl","baseUrl"]'
 readonly UUID_PATTERN='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
 readonly BASE_SHA="${1:-}"
 errors=0
@@ -27,7 +27,7 @@ validate_required_fields() {
   local invalid_values
   local unexpected
 
-  required='["app","environment","image","railwayProject","railwayProjectId","railwayEnvironment","railwayEnvironmentId","railwayService","railwayServiceId","deployedAt","deployedBy","commitSha","notes"]'
+  required='["app","environment","image","railwayProject","railwayProjectId","railwayEnvironment","railwayEnvironmentId","railwayService","railwayServiceId","deployedAt","deployedBy","commitSha","notes","baseUrl"]'
   missing="$(jq -r --argjson required "$required" '
     . as $config
     | [ $required[] | . as $key | select($config | has($key) | not) ]
@@ -66,6 +66,23 @@ validate_required_fields() {
   fi
 
   return 0
+}
+
+validate_base_url() {
+  local file="$1"
+
+  if ! jq -e '
+    (.baseUrl | type == "string" and
+      test("^https?://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(:[0-9]{1,5})?$"))
+    and (.healthUrl | type == "string" and
+      test("^https?://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(:[0-9]{1,5})?(/|$)"))
+    and (.baseUrl == (.healthUrl | capture("^(?<origin>https?://[^/]+)").origin))
+    and (if (.baseUrl | test(":[0-9]+$")) then
+      (.baseUrl | capture(":(?<port>[0-9]+)$").port | tonumber | . >= 1 and . <= 65535)
+    else true end)
+  ' "$file" >/dev/null 2>&1; then
+    error "$file" "field 'baseUrl' must be a valid HTTP(S) origin matching the configured healthUrl"
+  fi
 }
 
 validate_environment_and_app() {
@@ -215,6 +232,7 @@ main() {
       continue
     fi
     validate_required_fields "$file"
+    validate_base_url "$file"
     validate_environment_and_app "$file"
     validate_railway_ids "$file"
     validate_dev_environment_isolation "$file"

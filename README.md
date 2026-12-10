@@ -117,9 +117,40 @@ It runs on every push to `master` that changes `apps/**/dev.json`, `apps/**/ppd.
 1. Waits for approval if the GitHub Environment (`ppd` / `prod`) requires it.
 2. Validates that the Docker image exists (`scripts/validate-image.sh`).
 3. Updates the image in Railway and **requests** the deploy (`scripts/deploy-railway.sh`).
-4. Commits the new `deployedAt`, `deployedBy` and `commitSha` back to `master` (`[skip ci]`).
+4. Runs the configured smoke checks after the deploy request and records their result.
+5. Uploads the result artifact, including when smoke checks fail or are blocked.
+6. Commits the new `deployedAt`, `deployedBy` and `commitSha` back to `master` (`[skip ci]`) only when the job succeeds.
 
-> **A green run means the deploy request was sent to Railway, not that the app is running.** The workflow does not wait for the build to finish and does not run a health check. Always verify in Railway (see [How do I verify a deployment?](#how-do-i-verify-a-deployment)).
+> **A green run means the deploy request was sent to Railway and smoke checks did not return `FAILED`.** A `BLOCKED` result is recorded and produces a GitHub Actions warning without failing deployment metadata updates. The workflow does not correlate a Railway deployment ID with the response, so always verify the active deployment in Railway (see [How do I verify a deployment?](#how-do-i-verify-a-deployment)).
+
+### CD-014 smoke checks and promotion gate
+
+Each deployment matrix entry runs `scripts/run-smoke-tests-and-record.sh`. The smoke phase is limited to 105 seconds; the wrapper allows 2 seconds for forced termination before recording the result. Smoke exit codes map to `PASSED` (0), `FAILED` (1), and `BLOCKED` (2); timeouts and unexpected exits are `FAILED`. The wrapper returns 0 for `PASSED` and `BLOCKED` (with a warning for `BLOCKED`), and 1 for `FAILED`. The JSON result never converts `BLOCKED` to `PASSED`; it contains the application, environment, exact configured image, status, UTC timestamp, and GitHub run ID and attempt. `deploy.yml` uploads it as an artifact even when the smoke step fails or is blocked, and updates deployment metadata after `PASSED` or `BLOCKED`.
+
+The API smoke checks cover `GET /health/ready`, `GET /api/courses`, and `GET /api/problems` after every deploy. Signup/login with a temporary account runs only in PPD; production API smoke remains read-only. The test email uses a unique `@smoke.invalid` identity. The API accepts the special marker only with `SMOKE_TEST_AUTOMATION_TOKEN`; cleanup requires the same secret and deletes only records marked as smoke-test accounts. The smoke script verifies the protected cleanup capability before signup, uses an exit trap to attempt cleanup after every signup attempt, and fails unless deletion is confirmed. Missing secrets or API support are `BLOCKED` before account creation.
+
+The SPA checks `GET /` and `GET /problems` in both environments. In PPD it also retrieves `packageVersion` from `GET /sysinfo` using `SMOKE_DIAGNOSTICS_TOKEN` and requires an exact SemVer match to the configured image's OCI `org.opencontainers.image.version` label. Missing/untrusted metadata is `BLOCKED`, while invalid responses, mismatches, connection errors, and unexpected statuses are `FAILED`. Production remains read-only and skips `/sysinfo`, diagnostics tokens, and version comparison.
+
+Before enabling these checks, generate separate random values (for example `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`), configure `SMOKE_TEST_AUTOMATION_TOKEN` on the PPD API Railway service and in the GitHub Actions `ppd` environment, and configure `SMOKE_DIAGNOSTICS_TOKEN` on both SPA Railway services and in the GitHub Actions `ppd` environment. Do not configure the API automation token for production; production API and SPA smoke checks remain read-only. Do not put secret values in repository files or logs. Deploy the API migration and the API/SPA code changes, and publish a new SPA image with the OCI version label, before expecting the automated smoke checks to pass.
+
+Promotion smoke enforcement is opt-in. By default, `promote.yml` does not block promotion based on smoke status while external CD-014 support is pending. Set the repository Actions variable `CD014_REQUIRE_PPD_SMOKE` to the exact string `true` to enable the gate. When enabled, it uses the GitHub Actions API (`actions: read`) to find the latest relevant PPD matrix job and its current attempt, retrieve that run's smoke artifact, and require `PASSED`, the same application, PPD environment, exact image, run ID, attempt, and valid result timestamp. `FAILED`, `BLOCKED`, missing, expired, malformed, mismatched, or unverifiable evidence blocks promotion. A newer completed run without an exact PPD deploy job for that app is ignored regardless of its conclusion; a relevant failed or in-progress PPD deployment cannot be replaced with older passing evidence.
+
+The CD-014 GitHub Actions test workflow runs the five isolated smoke, result, deployment-integration, and promotion-integration suites on pull requests.
+
+Run the local suites without deploying:
+
+```bash
+bash tests/test-cd014.sh
+bash tests/test-smoke-result.sh
+bash tests/test-verify-smoke-result.sh
+bash tests/test-deploy-smoke.sh
+bash tests/test-promote-smoke.sh
+bash tests/test-pr-checks.sh
+```
+
+These are local/mocked tests; they do not call Railway or create real accounts.
+
+These suites use local mocks; they do not prove a real GitHub Actions run and do not call Railway. Direct `deploy.yml` dispatch to production and merged changes to production configuration remain separate paths; repository branch rules and production environment approvals are needed to constrain them.
 
 ---
 
@@ -131,6 +162,8 @@ It runs on every push to `master` that changes `apps/**/dev.json`, `apps/**/ppd.
 | ---------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `RAILWAY_API_TOKEN`                      | `deploy.yml`, `rollback.yml`                | Railway API token (Railway → Account Settings → Tokens). Required.                                              |
 | `GITHUB_TOKEN` | `deploy.yml`, `promote.yml`, `rollback.yml` | Provided automatically by GitHub: checkout, pushes to `master`, and branch and PR creation in `promote.yml`. |
+| `SMOKE_TEST_AUTOMATION_TOKEN`             | `deploy.yml`                                | Random secret shared with the API's Railway runtime to authorize temporary smoke accounts and cleanup.        |
+| `SMOKE_DIAGNOSTICS_TOKEN`                 | `deploy.yml`                                | Random secret shared with the SPA's Railway runtime to authorize production `/sysinfo` diagnostics.             |
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | `deploy.yml`, `rollback.yml`                | Optional. Passed to `validate-image.sh` for private Docker Hub repositories and higher rate limits. |
 
 ### 2. GitHub Environments (for approvals)
@@ -174,6 +207,8 @@ Each `apps/<app>/<env>.json` describes the desired state of one deployment:
   "railwayEnvironmentId": "xxxx",
   "railwayService": "api-leetcode",
   "railwayServiceId": "xxxx",
+  "baseUrl": "https://api-leetcode-ppd.up.railway.app",
+  "healthUrl": "https://api-leetcode-ppd.up.railway.app/health",
   "deployedAt": "YYYY-MM-DDTHH:MM:SSZ",
   "deployedBy": "<github-user>",
   "commitSha": "<short-sha>",
@@ -183,6 +218,7 @@ Each `apps/<app>/<env>.json` describes the desired state of one deployment:
 
 **Rules:**
 
+- `baseUrl` is the HTTP(S) origin used by smoke tests and must match the configured `healthUrl` origin.
 - `image` must never be `latest` in `ppd` or `prod`.
 - In deployment PRs, only change `image` (and optionally `notes`).
 - `deployedAt`, `deployedBy` and `commitSha` are updated automatically. `commitSha` is the commit of **this repo** that triggered the deploy, not the app's source commit. `pending` means the pipeline never deployed it.

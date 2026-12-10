@@ -48,12 +48,21 @@ check_changed_config() {
   fi
 
   # Compare both configurations, ignoring only approved mutable fields.
-  if jq -e --slurp " (.[0] | $MUTABLE_FIELDS) == (.[1] | $MUTABLE_FIELDS) " \
+  if jq -e --slurp "
+    (.[0] | $MUTABLE_FIELDS) as \$base
+    | (.[1] | $MUTABLE_FIELDS) as \$current
+    | \$base == \$current
+      or (
+        (.[0] | has(\"baseUrl\") | not)
+        and (.[1].baseUrl == (.[1].healthUrl | capture(\"^(?<origin>https?://[^/]+)\").origin))
+        and (\$base == (\$current | del(.baseUrl)))
+      )
+  " \
     "$base_file" "$file" >/dev/null; then
     return
   fi
 
-  error "$file" "protected infrastructure fields changed; only image, imageDigest, notes, deployedAt, deployedBy, and commitSha may change"
+  error "$file" "protected infrastructure fields changed; only image, imageDigest, notes, deployedAt, deployedBy, commitSha, and an initial baseUrl matching healthUrl may change"
 }
 
 main() {

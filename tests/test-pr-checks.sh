@@ -130,6 +130,11 @@ commit_config_changes
 expect_failure "missing required field is rejected" run_in_case bash scripts/validate-configs.sh "$BASE_SHA"
 
 new_case
+edit_json apps/leetcode-spa/ppd.json 'del(.baseUrl)'
+commit_config_changes
+expect_failure "missing baseUrl is rejected" run_in_case bash scripts/validate-configs.sh "$BASE_SHA"
+
+new_case
 edit_json apps/leetcode-spa/ppd.json '.notes = ""'
 commit_config_changes
 run_in_case bash scripts/validate-configs.sh "$BASE_SHA" || fail "empty notes should be allowed"
@@ -139,6 +144,21 @@ new_case
 edit_json apps/leetcode-spa/ppd.json '.deployedBy = ""'
 commit_config_changes
 expect_failure "empty required string is rejected" run_in_case bash scripts/validate-configs.sh "$BASE_SHA"
+
+new_case
+edit_json apps/leetcode-spa/ppd.json '.baseUrl = ""'
+commit_config_changes
+expect_failure "empty baseUrl is rejected" run_in_case bash scripts/validate-configs.sh "$BASE_SHA"
+
+new_case
+edit_json apps/leetcode-spa/ppd.json '.baseUrl = "https://leetcode-spa-ppd.up.railway.app:70000" | .healthUrl = "https://leetcode-spa-ppd.up.railway.app:70000/health"'
+commit_config_changes
+expect_failure "baseUrl with an invalid port is rejected" run_in_case bash scripts/validate-configs.sh "$BASE_SHA"
+
+new_case
+edit_json apps/leetcode-spa/ppd.json '.baseUrl = "https://other.example.com"'
+commit_config_changes
+expect_failure "baseUrl not matching healthUrl is rejected" run_in_case bash scripts/validate-configs.sh "$BASE_SHA"
 
 new_case
 edit_json apps/leetcode-spa/ppd.json '.notes = 42'
@@ -250,6 +270,21 @@ new_case
 edit_json apps/leetcode-spa/ppd.json '.railwayProject = "different-project"'
 commit_config_changes
 expect_failure "other infrastructure field modification is rejected" run_in_case bash scripts/check-config-changes.sh "$BASE_SHA"
+
+new_case
+edit_json apps/leetcode-spa/ppd.json 'del(.baseUrl)'
+commit_config_changes
+BASE_SHA="$(git -C "$CASE_DIR" rev-parse HEAD)"
+edit_json apps/leetcode-spa/ppd.json '.baseUrl = (.healthUrl | capture("^(?<origin>https?://[^/]+)").origin)'
+commit_config_changes
+run_in_case bash scripts/validate-configs.sh "$BASE_SHA" || fail "valid baseUrl addition failed structural validation"
+run_in_case bash scripts/check-config-changes.sh "$BASE_SHA" || fail "one-time baseUrl addition was rejected"
+pass "initial baseUrl addition matching healthUrl is permitted"
+
+new_case
+edit_json apps/leetcode-spa/ppd.json '.baseUrl = "https://other.example.com"'
+commit_config_changes
+expect_failure "baseUrl change is rejected by protected config check" run_in_case bash scripts/check-config-changes.sh "$BASE_SHA"
 
 new_case
 edit_json apps/leetcode-spa/ppd.json 'del(.railwayServiceId)'
