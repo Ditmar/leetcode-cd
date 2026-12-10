@@ -106,6 +106,7 @@ leetcode-cd: promote.yml (ppd → prod) → opens PR with prod.json updated
 
 The app repositories do **not** update this repo automatically (planned, ticket CD-008). Today the `image` edit is a manual step.
 
+
 ### What `deploy.yml` does
 
 It runs on every push to `master` that changes `apps/**/ppd.json` or `apps/**/prod.json`, or manually from the Actions tab. For each changed file it:
@@ -118,7 +119,13 @@ It runs on every push to `master` that changes `apps/**/ppd.json` or `apps/**/pr
 > **A green run means the deploy request was sent to Railway, not that the app is running.** The workflow does not wait for the build to finish and does not run a health check. Always verify in Railway (see [How do I verify a deployment?](#how-do-i-verify-a-deployment)).
 
 ---
+## Database migrations
 
+The documented migration flow uses a Railway Pre-Deploy Command, not the API container's start command. Its Railway configuration remains pending API-018 coordination and maintainer setup. Deploy the API to `ppd` first and verify the migration and smoke tests before promoting the same image to `prod`.
+
+- [Migration policy, Railway setup, and backup/restore procedure](docs/database-migrations.md)
+- [Release checklist](docs/release-checklist.md)
+- [Migration failure runbook](docs/runbook.md#5-what-to-do-if-a-migration-fails)
 ## Initial setup
 
 ### 1. GitHub Secrets (Settings → Secrets and variables → Actions)
